@@ -1,7 +1,12 @@
 name: CI
 
 # 日常提交的守门人：静态检查、单元测试，以及发版时的完整构建。
-# 发布流程在 release.yml，由 tag 触发。
+# 发布流程在 release.yml：pre tag 从 dev 发预发布，main 合并后按 VERSION 发正式版。
+#
+# 分支约定：
+#   dev  —— 日常开发。改功能、改 VERSION 到下一个号的 -pre 形态都在这里。
+#   main —— 只接收 dev 的合并。合并时 VERSION 的正式号提高才会发版。
+# 两个分支跑同一套检查，dev 上不达标的东西不该有机会进 main。
 #
 # 分两档跑，避免每次提交都等一遍完整构建：
 #
@@ -15,9 +20,9 @@ name: CI
 # 没必要等到发版才验一遍 —— 那会让前端错误一直积压到发版当天。
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
   workflow_dispatch:
 
 permissions:
@@ -38,6 +43,7 @@ jobs:
       web_changed: ${{ steps.detect.outputs.web_changed }}
       full_check: ${{ steps.detect.outputs.full_check }}
       scripts_changed: ${{ steps.detect.outputs.scripts_changed }}
+      workflows_changed: ${{ steps.detect.outputs.workflows_changed }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,6 +69,7 @@ jobs:
             web_changed=true
             full_check=true
             scripts_changed=true
+            workflows_changed=true
             note="拿不到比较基准，按全部变更处理"
           else
             files="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
@@ -75,7 +82,11 @@ jobs:
             if grep -q '^web/' <<<"$files"; then web_changed=true; fi
             full_check="$version_changed"
             scripts_changed=false
-            if grep -q '^\.github/workflows/' <<<"$files"; then full_check=true; fi
+            workflows_changed=false
+            if grep -q '^\.github/workflows/' <<<"$files"; then
+              full_check=true
+              workflows_changed=true
+            fi
             if grep -Eq '^(scripts/|testdata/test-.*\.sh$)' <<<"$files"; then scripts_changed=true; fi
             note="基准 ${BASE_SHA:0:7}"
           fi
@@ -84,6 +95,7 @@ jobs:
           echo "web_changed=$web_changed" >> "$GITHUB_OUTPUT"
           echo "full_check=$full_check" >> "$GITHUB_OUTPUT"
           echo "scripts_changed=$scripts_changed" >> "$GITHUB_OUTPUT"
+          echo "workflows_changed=$workflows_changed" >> "$GITHUB_OUTPUT"
 
           {
             echo "### 变更范围"
@@ -94,6 +106,7 @@ jobs:
             echo "| 前端变更 | \`$web_changed\` |"
             echo "| 完整检查 | \`$full_check\` |"
             echo "| 脚本变更 | \`$scripts_changed\` |"
+            echo "| 工作流变更 | \`$workflows_changed\` |"
             echo "| 说明 | $note |"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -180,6 +193,13 @@ jobs:
       - name: 发布说明测试
         if: needs.changes.outputs.full_check == 'true' || needs.changes.outputs.scripts_changed == 'true'
         run: bash testdata/test-release-notes.sh
+
+      # 发布路径的分支归属规则：pre tag 只能从 dev、正式版只能从 main、
+      # -pre 合并进 main 后按正式号段发。这段逻辑一旦错，表现是「安静地发错
+      # 版本」或「安静地不发」，只能靠回归钉住。改工作流本身也会触发它。
+      - name: 发布分支测试
+        if: needs.changes.outputs.full_check == 'true' || needs.changes.outputs.scripts_changed == 'true'
+        run: bash testdata/test-release-branch.sh
 
       - name: 编译
         if: needs.changes.outputs.full_check == 'true'

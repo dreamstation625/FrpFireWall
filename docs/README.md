@@ -13,7 +13,7 @@
 | 面板打不开或忘记密码 | [排障指南](TROUBLESHOOTING.md) | [监听地址与启动覆盖](TROUBLESHOOTING.md#面板打不开) |
 | 查误封并恢复连接 | [判定顺序](TROUBLESHOOTING.md#某个地址为什么被拦--没被拦) | [紧急救援](TROUBLESHOOTING.md#误封导致连不上) |
 | 在 Windows / Linux 上开发 | [开发与编译](DEVELOPMENT.md) | [测试与验证边界](DEVELOPMENT.md#测试) |
-| 打包并发布新版本 | [版本与发布](RELEASE.md) | [发布闸门](RELEASE.md#发布闸门) |
+| 打包并发布新版本 | [版本与发布](RELEASE.md) | [预发布流程](RELEASE.md#预发布流程) · [发布闸门](RELEASE.md#发布闸门) |
 | 修改判定或防火墙行为 | [关键设计约束](DESIGN.md#design-constraints) | [设计决策索引](DESIGN.md#decision-index) |
 
 ## 文档分工
@@ -24,7 +24,7 @@
 | [FEATURES.md](FEATURES.md) | 配置方式、应用层 / 内核落点、规则口径和 GeoIP |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 按现象定位、密码恢复、判定顺序与误封救援 |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | 工具版本、首次准备、PowerShell / Make 构建、测试和代码结构 |
-| [RELEASE.md](RELEASE.md) | 版本同步、CI 分级、发布步骤、附件与发布闸门 |
+| [RELEASE.md](RELEASE.md) | 分支约定、版本同步、CI 分级、预发布与正式发版、附件与发布闸门 |
 | [SECURITY_REVIEW.md](SECURITY_REVIEW.md) | 本轮问题核实、修复对照与隔离验证 |
 | [DESIGN.md](DESIGN.md) | 架构、D1–D30 决策、数据与 API 设计、历史验证记录 |
 

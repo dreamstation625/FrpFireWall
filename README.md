@@ -336,6 +336,8 @@ make release     # Linux amd64 + arm64 二进制及校验和 → dist/
 
 前端热更新、Windows 构建、版本信息注入与测试边界，见 **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)**；
 发布脚本、版本同步与 CI 闸门，见 **[docs/RELEASE.md](docs/RELEASE.md)**。
+分支约定是 `dev` 开发、`main` 只收合并：`dev` 上打 `vX.Y.Z-pre.NN` tag 发预发布版，
+合并到 `main` 后 `VERSION` 的正式号提高才自动发正式版，一个版本号只有一个 Release。
 
 ## 已知边界
 
@@ -403,7 +405,7 @@ flowchart LR
 | [`docs/FEATURES.md`](docs/FEATURES.md) | 功能详解：细分规则、地区拦截、封禁范围、出口 IP、拦截统计、GeoIP |
 | [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) | 排障：面板打不开、忘记密码、判定顺序、误封救援 |
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | 开发：构建、测试、代码结构 |
-| [`docs/RELEASE.md`](docs/RELEASE.md) | 版本格式、CI 分级、发版流程与发布闸门 |
+| [`docs/RELEASE.md`](docs/RELEASE.md) | 分支约定、版本格式、CI 分级、预发布与正式发版、发布闸门 |
 | [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md) | 安全与功能问题核实、修复方式和验证范围 |
 | [`docs/DESIGN.md`](docs/DESIGN.md) | 架构、设计决策（D1…D30）与[关键设计约束完整版](docs/DESIGN.md#design-constraints) |
 

@@ -259,7 +259,7 @@ npm run build -- --outDir ../tmp/webcheck --emptyOutDir
 
 ```text
 FrpFireWall/
-├── VERSION                 版本号来源，CI 校验 tag 与它一致
+├── VERSION                 版本号来源（目标正式号段，dev 期间可带 -pre）
 ├── cmd/frpfirewall/         程序入口、命令行参数与服务装配
 ├── internal/
 │   ├── api/                REST API 与 JWT 鉴权
@@ -280,7 +280,7 @@ FrpFireWall/
 ├── scripts/                安装、救援、版本同步脚本
 ├── deploy/                 systemd 单元
 ├── testdata/               冒烟、脚本回归与辅助工具
-├── .github/workflows/      CI 与 tag 发布流程
+├── .github/workflows/      CI 与发布流程（dev 打 pre tag / main 合并发正式版）
 └── docs/                   使用、开发、发布与设计文档
 ```
 
