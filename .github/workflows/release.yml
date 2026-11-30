@@ -89,6 +89,14 @@ jobs:
             echo '::notice::版本 $CANDIDATE 未高于已发布版本，本次不发布'
           fi
 
+  # 只有确定要发布时，同名 tag 冲突才是真问题。放在闸门之后：
+      # main 上大量「VERSION 没变」的推送本来就会遇到旧 tag，那不是错误。
+      - name: 检查 tag 冲突
+        if: steps.gate.outputs.publish == 'true' && steps.ver.outputs.tag_state == 'conflict'
+        run: |
+          echo "::error title=tag 已存在且指向其他提交::v${{ steps.ver.outputs.version }} 已存在但不在本次提交上。若要发布这个版本，请先删除该 tag；否则请提高 VERSION。"
+          exit 1
+
   checks:
     name: 后端检查
     needs: prepare

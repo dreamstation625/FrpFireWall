@@ -106,27 +106,37 @@ else
   version="$file_core"
   prerelease=false
   source=main
-  # tag 由 gh release create 在合并提交上创建
+  # tag 留给 gh release create 在合并提交上创建
   release_args="--target $SHA"
   note="main 合并，VERSION $file_version → 正式号段 $version"
+fi
 
-  # 远端已有同名 tag 时不能再 --target 建。指向本次提交就直接复用；
-  # 指向别处则中止 —— 说明有人手打过 tag，或 VERSION 被改回了旧号，
-  # 两种都得人工确认，静默覆盖会让「谁打的这个 tag」永远查不出来。
-  #
-  # 先补一次该 tag 的 fetch：checkout 的 fetch-depth: 0 通常会带上 tag，
-  # 但 tags 是否被拉取受 fetch-tags 影响，本地看不到就等于「远端没有」，
-  # 会误走 --target 然后在发布阶段才失败（白跑一遍构建）。
-  if ! git rev-parse --verify --quiet "refs/tags/v${version}" >/dev/null; then
-    git fetch --no-tags origin "+refs/tags/v${version}:refs/tags/v${version}" 2>/dev/null || true
-  fi
-  if git rev-parse --verify --quiet "refs/tags/v${version}" >/dev/null; then
-    existing="$(git rev-list -n1 "v${version}")"
-    if [ "$existing" != "$SHA" ]; then
-      fail "tag 已存在且指向其他提交" "v${version} 指向 ${existing:0:7}，本次提交是 ${SHA:0:7}。请删除该 tag 或提高 VERSION。"
-    fi
+# ---- 同名 tag 的三种状态 ----
+#
+# 这里只做「记录」，不在这里报错。原因：main 上绝大多数推送都是「VERSION 没变」
+# 的正常情况，此时 v{version} 一定是上次发布留下的、指向旧提交的 tag —— 那是
+# 常态而非常态错误，当成冲突会让每次不合版本的推送都红。是否真的冲突，要等
+# 闸门判定「确实要发布」之后才有意义，那一步由工作流里的「检查 tag 冲突」负责。
+#
+#   absent    远端没有这个 tag，按 --target 创建
+#   same      已存在且就在本次提交上，直接复用
+#   conflict  已存在但指向别的提交，可能有人手打过 tag 或 VERSION 被改回旧号
+tag_state=absent
+if ! git rev-parse --verify --quiet "refs/tags/v${version}" >/dev/null; then
+  # 补一次 fetch：checkout 的 fetch-depth: 0 通常带上 tag，但本地看不到就
+  # 等于「远端没有」，会误走 --target 然后在发布阶段才失败（白跑一遍构建）。
+  git fetch --no-tags origin "+refs/tags/v${version}:refs/tags/v${version}" 2>/dev/null || true
+fi
+if git rev-parse --verify --quiet "refs/tags/v${version}" >/dev/null; then
+  if [ "$(git rev-list -n1 "v${version}")" = "$SHA" ]; then
+    tag_state=same
     release_args="--verify-tag"
     note="$note（复用已存在于本次提交的 tag）"
+  else
+    tag_state=conflict
+    # 冲突时不用 --target：它必然失败。这里只记录状态，报错由工作流决定 ——
+    # 见文件顶部的说明：闸门判定「要发布」之后，冲突才是真问题。
+    release_args="--verify-tag"
   fi
 fi
 
@@ -134,6 +144,7 @@ printf 'version=%s\n' "$version"
 printf 'prerelease=%s\n' "$prerelease"
 printf 'source=%s\n' "$source"
 printf 'release_args=%s\n' "$release_args"
+printf 'tag_state=%s\n' "$tag_state"
 printf 'built_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -143,6 +154,7 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "| 触发 | $REF_TYPE $REF_NAME |"
     echo "| 待发布版本 | \`$version\` |"
     echo "| 预发布 | \`$prerelease\` |"
+    echo "| 同名 tag | \`$tag_state\` |"
     echo "| 说明 | $note |"
   } >> "$GITHUB_STEP_SUMMARY"
 fi

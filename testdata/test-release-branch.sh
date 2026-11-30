@@ -125,18 +125,33 @@ git merge -q --no-ff dev -m '合并 dev'
 merge_sha="$(git rev-parse HEAD)"
 expect_ok 'main 合并把 -pre 转正' "$merge_sha" 0.0.4 false main branch main
 
-# ---- 同名 tag 冲突：已存在但指向别处必须中止 ----
+# ---- 同名 tag：脚本只报告状态，是否报错交给闸门之后的那一步 ----
+#
+# main 上大量「VERSION 没变」的推送会碰到上次留下的 tag，那是常态。所以脚本
+# 必须把 conflict 当作正常输出（tag_state=conflict），由工作流在闸门判定
+# 「确实要发布」之后才报错。这条回归就是防止有人把报错提前塞回脚本里 ——
+# 那样每次不合版本的推送都会红。
 git tag "v0.0.4" "$main_sha"
-expect_fail 'main 推送但已有 tag 指向别处' "$merge_sha" '已存在且指向其他提交' branch main
+out="$(run "$merge_sha" branch main 2>/tmp/detect.err)" || {
+  echo "✗ 旧 tag 指向别处不该让脚本失败，它会误伤所有未提升版本的推送" >&2
+  sed 's/^/    /' /tmp/detect.err >&2
+  exit 1
+}
+if grep -qx 'tag_state=conflict' <<<"$out"; then
+  echo "✓ 旧 tag 指向别处 → 仅报告 conflict，不报错"
+else
+  echo "✗ 应输出 tag_state=conflict，实际：$out" >&2
+  failures=$((failures + 1))
+fi
 git tag -d "v0.0.4" >/dev/null
 
 # ---- 同名 tag 已在本次提交：复用，不重建 ----
 git tag "v0.0.4" "$merge_sha"
 out="$(run "$merge_sha" branch main 2>/tmp/detect.err)"
-if grep -qx 'release_args=--verify-tag' <<<"$out"; then
+if grep -qx 'release_args=--verify-tag' <<<"$out" && grep -qx 'tag_state=same' <<<"$out"; then
   echo "✓ 已有同名 tag 指向本次提交 → 复用"
 else
-  echo "✗ 已有同名 tag 指向本次提交时应 --verify-tag，实际：$out" >&2
+  echo "✗ 已有同名 tag 指向本次提交时应复用，实际：$out" >&2
   failures=$((failures + 1))
 fi
 
