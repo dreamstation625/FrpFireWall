@@ -16,8 +16,10 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$root/tmp"
 sandbox="$(mktemp -d "$root/tmp/release-branch-test.XXXXXX")"
-# 沙箱是纯临时产物，删不掉也不该让回归失败
-trap 'rm -rf "$sandbox" 2>/dev/null || true' EXIT
+# 沙箱是纯临时产物，删不掉也不该让回归失败。
+# 先 cd 出去再删：Windows 上删除「当前工作目录」会失败，而脚本结尾正站在
+# 沙箱里 —— 那样每次跑都会在 tmp/ 下留一个空仓库。
+trap 'cd /; rm -rf "$sandbox" 2>/dev/null || true' EXIT
 
 mkdir -p "$sandbox/scripts"
 cp "$root/scripts/release-detect-version.sh" "$sandbox/scripts/"
