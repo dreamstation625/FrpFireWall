@@ -49,7 +49,9 @@
         <el-form-item label="认证页地址">
           <el-input v-model="form.portal_listen" class="w-220" />
           <span class="unit">访客访问 {{ access?.portal_hint || '—' }}</span>
-          <div class="hint">改这里需要重启服务生效。</div>
+          <div class="hint">
+            保存后立即生效：关闭开关会停掉这个监听，改地址会先停旧的再起新的。
+          </div>
         </el-form-item>
 
         <el-form-item label="失败封禁">

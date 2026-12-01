@@ -98,6 +98,26 @@ func (s *Server) handleUpdateAccess(c *gin.Context) {
 	}
 
 	prev := s.gate.Config()
+
+	// 认证页监听的起停必须跟着开关走。
+	//
+	// 顺序是刻意的：**先动监听，再改内存配置**。
+	// 反过来的话，监听起不来时内存里已经是"已启用"，插件层会开始拒绝未认证
+	// 连接，而访客打不开认证页 —— 所有人被挡在门外且无法自救。
+	//
+	// portalMgr 为 nil 表示调用方没接管监听（老路径/测试），此时退回原来的行为：
+	// 配置热更、监听等重启。这里不静默假装成功，日志里会说出来。
+	portalChange, err := s.applyPortal(prev, cur)
+	if err != nil {
+		// 监听没起成：库里的设置已经写了，要回滚，否则重启后会带着一个
+		// 起不来的配置反复失败。
+		if rbErr := s.store.SetSettings(prev.ToSettings()); rbErr != nil {
+			s.log.Error("认证页监听失败后回滚设置也失败", "err", rbErr)
+		}
+		fail(c, 400, err.Error())
+		return
+	}
+
 	s.gate.SetConfig(cur)
 
 	// 关掉总开关时清掉所有会话：否则下次打开时那批人还带着上一个周期的
@@ -108,13 +128,34 @@ func (s *Server) handleUpdateAccess(c *gin.Context) {
 		}
 	}
 
+	detail := fmt.Sprintf("更新访问认证：%s", describeAccessState(cur))
+	if portalChange != "" {
+		detail += "；" + portalChange
+	}
 	_ = s.store.AddEvent(&model.Event{
 		Category: model.EvtConfig,
 		IP:       c.ClientIP(),
-		Detail:   fmt.Sprintf("更新访问认证：%s", describeAccessState(cur)),
+		Detail:   detail,
 		Actor:    s.currentUser(c),
 	})
 	ok(c, s.buildAccessView())
+}
+
+// applyPortal 把认证页监听调整到 new 描述的状态，返回变更说明。
+//
+// 单拎出来是为了让"监听失败"这件事在一处收口：调用方要么拿到 nil 继续，
+// 要么拿到 error 直接回滚，不存在"部分成功"的中间状态。
+func (s *Server) applyPortal(old, next config.AccessConfig) (string, error) {
+	if s.portalMgr == nil {
+		// 没有 manager：只能在"开关或地址变了"时提醒一句"重启才生效"。
+		// 不说的话，界面上的开关会让人以为已经立即生效了。
+		if old.Enabled != next.Enabled || old.PortalListen != next.PortalListen {
+			s.log.Warn("认证页监听未接入热更新，本次改动需重启生效",
+				"enabled", next.Enabled, "portal_listen", next.PortalListen)
+		}
+		return "", nil
+	}
+	return s.portalMgr.Apply(next.Enabled, next.PortalListen)
 }
 
 // ---- 凭据 ----

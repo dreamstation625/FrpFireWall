@@ -259,12 +259,16 @@ func run(dataDir, listenOverride string) error {
 
 	// 认证页单独一个监听：它是给访客看的，必须对公网可达。
 	// 开关关掉时**不监听**：一个空着的对公网端口没有存在理由。
-	var portalSrv *portal.Server
-	if cfg.Access.Enabled {
-		portalSrv = portal.New(gate, cfg.Access.PortalListen, logger)
-		if err := portalSrv.Start(); err != nil {
-			return err
-		}
+	//
+	// 走 Manager 而不是直接 New+Start，是为了让面板上的开关能**热更新**：
+	// 管理员关掉开关，监听要立刻停；改了端口，要立刻换过去。
+	// 以前这里只按启动时的配置起一次，于是那句"关掉时不监听"只在重启后成立 ——
+	// 而界面上的开关看起来是立即生效的，这种不一致比没有开关更危险。
+	portalMgr := portal.NewManager(gate, logger)
+	if change, err := portalMgr.Apply(cfg.Access.Enabled, cfg.Access.PortalListen); err != nil {
+		return err
+	} else if change != "" {
+		logger.Info(change)
 	}
 
 	// 会话过期清理：判定路径只跳过过期行，真正删库交给这个循环。
@@ -297,7 +301,7 @@ func run(dataDir, listenOverride string) error {
 
 	// ---- HTTP 面板 ----
 	srv := api.New(cfg, st, geo, mgr, drv, report, jwtSecret, cfg.Server.Auth.Username, passHash, web.FS(), logger)
-	srv.SetAccessGate(gate)
+	srv.SetAccessGate(gate, portalMgr)
 
 	httpSrv := &http.Server{
 		Addr:              cfg.Server.Listen,
@@ -341,9 +345,7 @@ func run(dataDir, listenOverride string) error {
 
 	_ = httpSrv.Shutdown(shutdownCtx)
 	_ = pluginSrv.Stop(shutdownCtx)
-	if portalSrv != nil {
-		_ = portalSrv.Stop(shutdownCtx)
-	}
+	portalMgr.Stop()
 	cancel()
 
 	logger.Info("已退出")

@@ -2,12 +2,15 @@ package api
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dreamstation625/FrpFireWall/internal/authgate"
+	"github.com/dreamstation625/FrpFireWall/internal/portal"
 )
 
 // accessHarness 在标准 harness 上挂一个真 gate。
@@ -22,7 +25,9 @@ func accessHarness(t *testing.T) (*harness, *authgate.Gate) {
 	if err := gate.Load(); err != nil {
 		t.Fatalf("加载凭据失败: %v", err)
 	}
-	h.srv.SetAccessGate(gate)
+	// nil：这些用例测的是配置热更，不涉及监听起停（那部分在 portal 包测）。
+	// 传 nil 时 applyPortal 走"没接管监听"的分支，只记一条日志。
+	h.srv.SetAccessGate(gate, nil)
 	return h, gate
 }
 
@@ -468,4 +473,148 @@ func itoaU(v uint) string {
 		v /= 10
 	}
 	return string(buf[i:])
+}
+
+// 开关热更新时，认证页监听必须跟着起停。
+//
+// 这条测的是真实 HTTP 路径上的副作用：界面上那个开关看起来是"立即生效"的，
+// 而在补 Manager 之前它只改了内存配置，监听要等重启才动 ——
+// 管理员以为门关上了，实际还开着。这种不一致比没有开关更危险。
+func TestUpdateAccessStartsAndStopsPortal(t *testing.T) {
+	h := newHarness(t)
+	acfg := h.srv.cfg.Access
+	acfg.Enabled = false
+	acfg.PortalListen = freeLoopbackAddr(t)
+	acfg.FailThreshold = 5
+
+	gate := authgate.New(h.srv.store, acfg, h.srv.guard, nil)
+	if err := gate.Load(); err != nil {
+		t.Fatal(err)
+	}
+	mgr := portal.NewManager(gate, nil)
+	t.Cleanup(mgr.Stop)
+	// 刻意传 nil 给 SetAccessGate 之外的路径：这里要走真实的 Manager。
+	h.srv.SetAccessGate(gate, mgr)
+
+	// 先确认起始状态没在监听。
+	if running, _ := mgr.Running(); running {
+		t.Fatal("初始状态不该在监听")
+	}
+
+	// 打开：监听应当起来。
+	if code, r := h.call("PUT", "/api/v1/access", map[string]any{"enabled": true}); code != 200 {
+		t.Fatalf("开启失败: %d %s", code, r.Error)
+	}
+	running, addr := mgr.Running()
+	if !running {
+		t.Fatal("开启后认证页应当开始监听")
+	}
+	if addr != acfg.PortalListen {
+		t.Errorf("监听地址应为 %s，实际 %s", acfg.PortalListen, addr)
+	}
+	if code := httpStatus(t, "http://"+addr+"/healthz"); code != 200 {
+		t.Errorf("认证页应当可访问，healthz 返回 %d", code)
+	}
+
+	// 关闭：监听应当停掉，端口放开。
+	if code, r := h.call("PUT", "/api/v1/access", map[string]any{"enabled": false}); code != 200 {
+		t.Fatalf("关闭失败: %d %s", code, r.Error)
+	}
+	if running, _ := mgr.Running(); running {
+		t.Error("关闭后认证页不该还在监听")
+	}
+}
+
+// 换端口要换过去，而不是"还在旧端口上"。
+func TestUpdateAccessSwitchesPortalAddr(t *testing.T) {
+	h := newHarness(t)
+	first := freeLoopbackAddr(t)
+	second := freeLoopbackAddr(t)
+
+	acfg := h.srv.cfg.Access
+	acfg.Enabled = true
+	acfg.PortalListen = first
+	acfg.FailThreshold = 5
+
+	gate := authgate.New(h.srv.store, acfg, h.srv.guard, nil)
+	if err := gate.Load(); err != nil {
+		t.Fatal(err)
+	}
+	mgr := portal.NewManager(gate, nil)
+	t.Cleanup(mgr.Stop)
+	h.srv.SetAccessGate(gate, mgr)
+	if _, err := mgr.Apply(true, first); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, r := h.call("PUT", "/api/v1/access", map[string]any{
+		"portal_listen": second,
+	}); code != 200 {
+		t.Fatalf("改端口失败: %d %s", code, r.Error)
+	}
+	if running, addr := mgr.Running(); !running || addr != second {
+		t.Errorf("应当监听新端口 %s，实际 running=%v addr=%s", second, running, addr)
+	}
+}
+
+// 监听起不来时必须报错并回滚配置，不能留下"内存已启用、监听没起"的半开状态。
+func TestUpdateAccessRollsBackWhenPortalFails(t *testing.T) {
+	h := newHarness(t)
+	acfg := h.srv.cfg.Access
+	acfg.Enabled = false
+	acfg.PortalListen = freeLoopbackAddr(t)
+	acfg.FailThreshold = 5
+
+	gate := authgate.New(h.srv.store, acfg, h.srv.guard, nil)
+	if err := gate.Load(); err != nil {
+		t.Fatal(err)
+	}
+	mgr := portal.NewManager(gate, nil)
+	t.Cleanup(mgr.Stop)
+	h.srv.SetAccessGate(gate, mgr)
+
+	// 占住端口，让监听起不来。
+	ln, err := net.Listen("tcp", acfg.PortalListen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	code, r := h.call("PUT", "/api/v1/access", map[string]any{"enabled": true})
+	if code == 200 {
+		t.Fatal("端口被占用时应当报错，而不是假装成功")
+	}
+	if r.Error == "" {
+		t.Error("应当给出可读的错误信息")
+	}
+
+	// 内存里的开关不能被改成"已启用"：否则插件层会开始拒绝未认证连接，
+	// 而访客打不开认证页 —— 所有人被挡在门外且无法自救。
+	if gate.Config().Enabled {
+		t.Error("监听失败后不该把总开关留在「已启用」")
+	}
+}
+
+// freeLoopbackAddr 返回一个空闲的回环地址。
+func freeLoopbackAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
+// httpStatus 发 GET，只返回状态码。
+func httpStatus(t *testing.T, url string) int {
+	t.Helper()
+	cli := &http.Client{Timeout: 2 * time.Second}
+	resp, err := cli.Get(url)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return resp.StatusCode
 }

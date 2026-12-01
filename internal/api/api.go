@@ -18,6 +18,7 @@ import (
 	"github.com/dreamstation625/FrpFireWall/internal/guard"
 	"github.com/dreamstation625/FrpFireWall/internal/model"
 	"github.com/dreamstation625/FrpFireWall/internal/myip"
+	"github.com/dreamstation625/FrpFireWall/internal/portal"
 	"github.com/dreamstation625/FrpFireWall/internal/store"
 	"github.com/dreamstation625/FrpFireWall/internal/update"
 )
@@ -56,6 +57,10 @@ type Server struct {
 
 	// gate 是访问认证。可能为 nil（未接入时），所有用到它的地方都要判空。
 	gate *authgate.Gate
+
+	// portalMgr 管认证页监听的生命周期。可能为 nil（未接入时）。
+	// 它让"开关热更新"能立即起停监听，而不是等重启 —— 见 portal.Manager。
+	portalMgr *portal.Manager
 
 	startedAt time.Time
 	webFS     fs.FS
@@ -97,7 +102,14 @@ func New(
 }
 
 // SetAccessGate 接入访问认证。启动阶段调用一次。
-func (s *Server) SetAccessGate(g *authgate.Gate) { s.gate = g }
+//
+// mgr 用来在开关热更新时起停认证页监听；传 nil 表示不管理监听
+// （调用方自己在别处管，或测试里不需要）。允许 nil 是有意的：
+// 现有测试大量构造只带 gate 的 Server，不该因为这件事全部改一遍。
+func (s *Server) SetAccessGate(g *authgate.Gate, mgr *portal.Manager) {
+	s.gate = g
+	s.portalMgr = mgr
+}
 
 // SetDriver 在切换防火墙后端后更新引用。
 func (s *Server) SetDriver(drv firewall.Driver, report *firewall.Report) {
