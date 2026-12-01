@@ -259,7 +259,7 @@ npm run build -- --outDir ../tmp/webcheck --emptyOutDir
 
 ```text
 FrpFireWall/
-├── VERSION                 版本号来源（目标正式号段，dev 期间可带 -pre）
+├── VERSION                 目标号段（纯 x.y.z；预发布序号由 tag 决定）
 ├── cmd/frpfirewall/         程序入口、命令行参数与服务装配
 ├── internal/
 │   ├── api/                REST API 与 JWT 鉴权

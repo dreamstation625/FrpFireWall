@@ -17,10 +17,13 @@
 #   web/package-lock.json               根 version 与 packages[""] 各一处
 #
 # 用法：
-#   scripts/version-bump.sh 0.0.1-pre.07
+#   scripts/version-bump.sh 0.0.5
 #
-# 只接受 0.0.1 与 0.0.1-pre.NN 两种形态（NN 补零到两位），与
-# internal/version、scripts/install.sh、Release 工作流的判定保持一致。
+# 正常只写纯号段（0.0.5）—— VERSION 记的是目标号段，预发布序号由 tag 决定，
+# 日常发 pre 版本根本不用调这个脚本，只有开始下一个号段才需要。
+#
+# 仍然接受 0.0.5-pre.NN 形态，但那是**历史兼容**：老版本把后缀写进过 VERSION。
+# 正则与 internal/version、scripts/install.sh、Release 工作流保持一致。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -28,14 +31,14 @@ cd "$ROOT"
 
 V="${1:-}"
 if [ -z "$V" ]; then
-  echo "用法：$0 0.0.1-pre.07" >&2
+  echo "用法：$0 0.0.5" >&2
   exit 1
 fi
 
 # 与 Release 工作流里的正则同源，别各写一套。
 if ! printf '%s' "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-pre\.[0-9]{2,})?$'; then
   echo "版本号格式非法：$V" >&2
-  echo "只接受 0.0.1 或 0.0.1-pre.01 两种形态（预发布序号补零到两位）。" >&2
+  echo "只写纯号段，如 0.0.5（VERSION 不带 -pre；预发布序号由 tag 决定）。" >&2
   exit 1
 fi
 

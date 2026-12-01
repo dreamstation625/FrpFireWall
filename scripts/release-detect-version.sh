@@ -20,12 +20,17 @@
 #   release_args  gh release create 的位置参数：--verify-tag 或 --target <sha>
 #   built_at      UTC 构建时间
 #
-# 判定规则（详见 docs/DESIGN.md 的「发布闸门」）：
+# 判定规则（详见 docs/RELEASE.md 的「发布闸门」）：
 #
-#   tag 触发   版本号来自 tag，必须与 VERSION 同号段。
+#   tag 触发   版本号来自 **tag 名**，必须与 VERSION 同号段。
 #              -pre 只能在 dev，正式版只能在 main。
-#   main 推送  版本号来自 VERSION 的正式号段，-pre 后缀被丢弃。
-#              VERSION 停在旧号段时由下发步骤的闸门跳过，不在这里判。
+#   main 推送  版本号来自 **VERSION**（纯 x.y.z）。
+#              VERSION 停在旧号段时由闸门跳过，不在这里判。
+#
+# 注意「预发布与否」只看 tag 形态，**不看 VERSION 里有没有 -pre 后缀**：
+# VERSION 始终写纯号段（0.0.4），dev 上打 v0.0.4-pre.02 就是预发布，
+# 合并进 main 就是 0.0.4 正式版。所以下面不再有「丢弃 -pre 尾巴」这回事 ——
+# 仍然做一次截断，是为了容忍历史遗留的带后缀写法，不让它直接报错。
 #
 set -euo pipefail
 
@@ -66,9 +71,10 @@ branch_contains_sha() {
 
 file_version="$(tr -d ' \t\r\n' < VERSION)"
 printf '%s' "$file_version" | grep -Eq "$ver_re" \
-  || fail "VERSION 格式非法" "必须是 0.0.4 或 0.0.4-pre.01 形态，当前为「$file_version」"
+  || fail "VERSION 格式非法" "必须是 x.y.z 形态（如 0.0.4），不带 -pre 后缀；预发布序号由 tag 决定，当前为「$file_version」"
 
-# VERSION 记的是「目标正式版的号段」，dev 期间可以带 -pre 尾巴。
+# 取号段。正常情况 VERSION 就是纯 x.y.z，这里原样返回；
+# 带后缀的老写法（0.0.4-pre.03）截断成 0.0.4 —— 兼容用，不是鼓励这么写。
 file_core="${file_version%%-*}"
 
 if [ "$REF_TYPE" = "tag" ]; then
@@ -101,8 +107,8 @@ if [ "$REF_TYPE" = "tag" ]; then
   release_args="--verify-tag"
   note="tag $REF_NAME，$base 分支"
 else
-  # main 推送：只认正式号段。-pre 尾巴丢掉，所以 dev 上写着 0.0.4-pre.03
-  # 的 VERSION 合并进来，发的就是 0.0.4。
+  # main 推送：版本号就是 VERSION 的号段。预发布与否由 source 决定，
+  # 与 VERSION 的写法无关 —— 这正是「dev 的 VERSION 不用带 -pre」的支点。
   version="$file_core"
   prerelease=false
   source=main
