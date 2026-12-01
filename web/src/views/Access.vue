@@ -419,16 +419,26 @@
               >
                 {{ n }}
               </el-tag>
+              <!-- 候选项必须显式渲染成 el-option。
+                   只有 allow-create 而没有 option 时，下拉里永远是空的 ——
+                   表现成"代理名不会加载"，用户只能手填，还以为后端没返回。 -->
               <el-select
                 v-model="dlg.proxyDraft"
-                                class="w-200"
+                class="w-200"
                 filterable
                 allow-create
                 default-first-option
                 clearable
                 placeholder="隧道名，可手填"
                 @change="onProxyPicked"
-              />
+              >
+                <el-option
+                  v-for="n in proxyOptions"
+                  :key="n"
+                  :label="n"
+                  :value="n"
+                />
+              </el-select>
             </div>
           </el-form-item>
         </template>
@@ -517,7 +527,13 @@ const access = ref<AccessView | null>(null)
 const credentials = ref<CredentialRow[]>([])
 const sessions = ref<SessionRow[]>([])
 const stats = reactive({ credentials: 0, sources: 0, sessions: 0, permanent: 0 })
-const proxyOptions = ref<string[]>([])
+const proxyList = ref<string[]>([])
+
+// 下拉里排除已经加进 chip 的名字 —— 重复选了也只会被 onProxyPicked 忽略，
+// 但让它出现在列表里会让人以为"再点一次会加第二个"。
+const proxyOptions = computed(() =>
+  proxyList.value.filter((n) => n && !dlg.proxies.includes(n))
+)
 
 // form 只放全局参数。凭据相关的都进了对话框 —— 那是"每条一份"的东西。
 const form = reactive({
@@ -642,6 +658,10 @@ function resetDialog() {
 
 function openCreate() {
   resetDialog()
+  // 每次打开都刷一次候选：页面加载时拉的那份可能已经过了很久，
+  // 期间新建的隧道不在里面，而"配保护范围"正是最需要它的时刻。
+  // 不 await —— 候选拉不到不该挡住对话框打开。
+  void loadProxyOptions()
   dlg.open = true
 }
 
@@ -657,6 +677,7 @@ function openEdit(row: CredentialRow) {
   dlg.proxies = [...(row.proxies || [])]
   dlg.duration_hours = row.duration_hours
   dlg.enabled = row.enabled
+  void loadProxyOptions()
   dlg.open = true
 }
 
@@ -755,7 +776,7 @@ async function removeCredential(row: CredentialRow) {
 async function loadProxyOptions() {
   try {
     const r: any = await api.proxyNames(200)
-    proxyOptions.value = Array.isArray(r) ? r : r?.items || []
+    proxyList.value = Array.isArray(r) ? r : r?.items || []
   } catch {
     /* 拉不到候选不影响手填 */
   }

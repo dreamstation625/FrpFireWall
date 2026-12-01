@@ -596,6 +596,41 @@ func (s *Store) ListProxyNames(limit int) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// 再补上代理端口映射表里的名字。
+	//
+	// 只查事件表是不够的：事件只在"发生过判定"时才写，一条隧道建好了、
+	// 配置了访问认证、但还没人访问过，它在事件表里根本不存在 ——
+	// 而这时候恰恰是最需要把它列出来的时候（用户正在配保护范围）。
+	// 表现成"端口映射里明明看得见这个名字，添加凭据时下拉却是空的"。
+	//
+	// 映射表里的名字更新鲜（它是当前真实注册过的隧道），所以排在前面。
+	seen := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		seen[n] = struct{}{}
+	}
+	var mapped []string
+	if err := s.db.Model(&model.ProxyPortMapping{}).
+		Where("proxy_name <> ''").
+		Group("proxy_name").
+		Order("MAX(updated_at) DESC").
+		Limit(limit).
+		Pluck("proxy_name", &mapped).Error; err == nil {
+		out := make([]string, 0, len(mapped)+len(names))
+		for _, n := range mapped {
+			if _, ok := seen[n]; ok {
+				continue
+			}
+			seen[n] = struct{}{}
+			out = append(out, n)
+		}
+		out = append(out, names...)
+		names = out
+	}
+	// 合并后可能超过上限，截断到 limit。
+	if len(names) > limit {
+		names = names[:limit]
+	}
 	if names == nil {
 		names = []string{}
 	}
