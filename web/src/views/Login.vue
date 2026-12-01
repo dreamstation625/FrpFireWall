@@ -102,7 +102,7 @@ async function submit() {
 
 .sub {
   font-size: 12.5px;
-  color: #8a919f;
+  color: var(--text-tertiary);
   margin-top: 6px;
 }
 
@@ -110,6 +110,6 @@ async function submit() {
   margin-top: 18px;
   font-size: 12px;
   line-height: 1.7;
-  color: #8a919f;
+  color: var(--text-tertiary);
 }
 </style>

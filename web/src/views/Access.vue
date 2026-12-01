@@ -1278,30 +1278,9 @@ onMounted(async () => {
 }
 
 @media (max-width: 720px) {
-  /* 标签压到控件上方：宽度不够时"左侧固定 96px 标签"会把控件挤到只剩几个字符。
-     用 label-position="top" 由 el-form 自己处理比强改 flex 更可靠 ——
-     它会把 .el-form-item__label 的 float/width 一并算对。 */
-  :deep(.el-form-item) {
-    flex-direction: column;
-    align-items: stretch;
-  }
+  /* 表单标签压到上方、控件满行这两条已经在 styles/main.css 的全局断点里了，
+     这里不再重复 —— 两处都写，改一处忘另一处就会打架。 */
 
-  :deep(.el-form-item__label) {
-    width: auto !important;
-    justify-content: flex-start;
-    padding: 0 0 var(--sp-2);
-    text-align: left;
-    line-height: 1.5;
-  }
-
-  :deep(.el-form-item__content) {
-    margin-left: 0 !important;
-    gap: var(--sp-2) 0;
-  }
-
-  /* 窄屏下控件占满整行：并排的数字框会各自只剩 60px，既难按也读不出数。
-     注意排除 .rule-line 内部的控件 —— 那一行要保持"数字框 + 单位"同行，
-     否则 "在 [600] 秒内失败 [5] 次" 会被拆成五行，语义就断了。 */
   /* 只让显式标了宽度类的控件满行。
      不要写成"所有 el-input / el-select 都 100%" —— 那会把封禁行里的
      数字框也拉满，"在 [600] 秒内失败 [5] 次" 就被拆成五行了。 */

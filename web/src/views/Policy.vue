@@ -616,18 +616,18 @@ onMounted(load)
 
 .unit {
   margin-left: 8px;
-  color: #8a919f;
+  color: var(--text-tertiary);
   font-size: 12.5px;
 }
 
 .rule-off {
-  color: #a8b0bd;
+  color: var(--text-tertiary);
   text-decoration: line-through;
 }
 
 .opt-code {
   float: right;
-  color: #8a919f;
+  color: var(--text-tertiary);
   font-size: 12px;
 }
 

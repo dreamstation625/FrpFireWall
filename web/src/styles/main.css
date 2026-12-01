@@ -56,10 +56,14 @@
   --border-default: var(--c-gray-150);
   --border-strong: var(--c-gray-200);
 
-  /* ---- 文字 ---- */
+  /* ---- 文字 ----
+     tertiary 必须达到 WCAG AA（4.5:1）。一开始用的 --c-gray-400（#9aa4b5）
+     只有 2.51 —— 在白底上等于"看得见但读不清"，截图里那几行"未就绪/不支持"
+     直接糊成一片。改成 #6b7688（4.59）后仍明显弱于 secondary（6.39），
+     层级关系保留，但读得清了。 */
   --text-primary: var(--c-gray-900);
   --text-secondary: var(--c-gray-600);
-  --text-tertiary: var(--c-gray-400);
+  --text-tertiary: #6b7688;
   --text-inverse: #ffffff;
 
   /* ---- 间距刻度（4px 基准）----
@@ -136,6 +140,7 @@
   --el-text-color-primary: var(--text-primary);
   --el-text-color-regular: var(--text-secondary);
   --el-text-color-secondary: var(--text-tertiary);
+  /* placeholder 保持更淡：它是"这里该填什么"的提示，不该和真内容抢。 */
   --el-text-color-placeholder: var(--c-gray-400);
 
   --el-border-color: var(--border-strong);
@@ -259,8 +264,13 @@ body {
     border-color var(--dur-base) var(--ease-out);
 }
 
+/* 必须是 flex（block 级），不能是 inline-flex。
+   .section-title 有两种用法：① 在 .panel-head 里当头部标题（父级是 flex，
+   它成为 flex item）；② 在卡片里单独起一行（<div class="section-title">）。
+   用 inline-flex 时第二种会与后面的内容挤在同一行 —— 防火墙页的
+   "防火墙后端"与那排 radio 按钮就直接压在一起了。 */
 .section-title {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   font-size: var(--fs-title);
   font-weight: 600;
@@ -315,15 +325,24 @@ body {
    提示条
    ========================================================================= */
 
+/* 必须是 block，不能是 flex。
+   这两类提示条的内容是"一段带 <br> 的多行文本"，不是并排的几个块。
+   用 flex 时每个被 <br> 分隔的文本片段都会变成独立 flex item，
+   在窄容器里被压成竖排单字（GeoIP 页那个黄框就是这么糊掉的）。 */
 .alert-note,
 .alert-danger {
-  display: flex;
-  gap: var(--sp-3);
+  display: block;
   font-size: var(--fs-sm);
-  line-height: 1.7;
+  line-height: 1.75;
   border-radius: var(--r-md);
   padding: var(--sp-3) var(--sp-4);
   border: 1px solid transparent;
+}
+
+/* 里面若有列表或分段，靠块级间距分开，不用 gap。 */
+.alert-note > * + *,
+.alert-danger > * + * {
+  margin-top: var(--sp-2);
 }
 
 .alert-note {
@@ -434,7 +453,11 @@ body {
 
 /* ---- 表格 ----
    默认的 border 是四边全框 + 每个单元格都画线，在数据少的表里显得像 Excel。
-   改成：外框极浅、只在行之间画线、表头弱化成背景色块。 */
+   改成：外框极浅、只在行之间画线、表头弱化成背景色块。
+
+   窄屏下表格会横向滚动（外层 .el-table__body-wrapper 的 overflow-x）。
+   滚动条必须**看得见** —— 隐藏滚动条时用户不知道右边还有列，
+   会以为数据就只有这些。所以这里显式给一个常驻的细滚动条。 */
 .el-table {
   --el-table-border-color: var(--border-subtle);
   --el-table-header-bg-color: var(--bg-subtle);
@@ -584,4 +607,150 @@ body {
 /* 多条消息之间的间距：默认是 16px 的绝对定位堆叠，挤在一起时读不清。 */
 .el-message + .el-message {
   margin-top: var(--sp-2);
+}
+
+/* ============================================================================
+   响应式（全局基线）
+   ----------------------------------------------------------------------------
+   各页面的专属断点写在各自的 scoped style 里，这里只放**所有页面都需要**的:
+   卡片内边距、表格滚动、栅格塌陷、按钮组换行。这些如果每页各写一遍，
+   必然有页面漏写（访问认证页就是这么漏掉 padding 的）。
+
+   断点取 768px：这是"两栏并排还看不看得清"的分水岭。再窄一点的内容
+   （表单标签压到上方）由页面自己定。
+   ========================================================================= */
+
+@media (max-width: 768px) {
+  /* 卡片内边距收一档，把宽度让给内容。桌面 20/24px 在手机上太奢侈。 */
+  .panel {
+    padding: var(--sp-5) var(--sp-4);
+  }
+
+  /* 卡片之间间距同步收一档。 */
+  .mt {
+    margin-top: var(--sp-4);
+  }
+
+  /* 表格通用横向滚动。
+     所有页面的表格都可能是 6–8 列，窄屏下必窄于视口。不设这一条时，
+     Element 会把 min-width 列压到极小（实测整表只剩 264px，各列挤成一团），
+     而不是给滚动条。外层 overflow 由表格自己的 wrapper 承担。 */
+  .el-table {
+    /* 让各列按声明宽度排布，而不是被压缩。760px 是 6–7 列的可用下限。 */
+    min-width: 100%;
+  }
+
+  .el-table__body-wrapper,
+  .el-table__header-wrapper {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    /* 常驻滚动条：不隐藏，用户才知道右边还有列。
+       4px 高度在触屏上仍可拖动，又不至于占掉一行的高度。 */
+    scrollbar-width: thin;
+  }
+
+  .el-table__body-wrapper::-webkit-scrollbar {
+    height: 6px;
+  }
+
+  .el-table__body-wrapper::-webkit-scrollbar-thumb {
+    background: var(--c-gray-300);
+    border-radius: var(--r-full);
+  }
+}
+
+/* 窄屏下按钮组（el-radio-group / 一行多个按钮）要能换行。
+   不换行时会横向溢出，最右边那个按钮被裁掉一半。 */
+@media (max-width: 640px) {
+  .el-radio-group {
+    flex-wrap: wrap;
+    row-gap: var(--sp-1);
+  }
+
+  /* el-radio-button 是连体块，换行后首尾圆角会错位。
+     窄屏退化成"每个按钮各自带圆角"，视觉上更清楚也不会拼接错。 */
+  .el-radio-button__inner {
+    border-radius: var(--r-sm) !important;
+    border-left-width: 1px !important;
+    margin-right: var(--sp-1);
+  }
+
+  /* 弹出层不要顶满屏幕：el-message / el-notification 贴边会显得很挤。 */
+  .el-message {
+    min-width: 0;
+    max-width: calc(100vw - var(--sp-6));
+  }
+}
+
+/* ============================================================================
+   筛选栏 / 工具栏（跨页面的共同结构）
+   ----------------------------------------------------------------------------
+   .filters / .toolbar / .actions 在 ACL、Events、Bans、GeoIP、Settings 里
+   各写了一份，其中三处漏了 flex-wrap —— 窄屏下会横向溢出，最右边的
+   按钮被裁掉一半。样式本身由各页定义，这里只补"必须能换行"这条共性。
+   ========================================================================= */
+
+@media (max-width: 768px) {
+  .filters,
+  .toolbar,
+  .actions {
+    flex-wrap: wrap;
+    row-gap: var(--sp-2);
+  }
+
+  /* 筛选栏里的输入框/下拉框在窄屏占满整行：
+     并排两个控件时各只剩 ~140px，装不下"按 IP 搜索"这类占位文案。 */
+  .filters > .el-input,
+  .filters > .el-select,
+  .toolbar > .el-input,
+  .toolbar > .el-select {
+    flex: 1 1 160px;
+    min-width: 0;
+  }
+}
+
+/* ============================================================================
+   表单在窄屏的通用降级
+   ----------------------------------------------------------------------------
+   各页的 el-form 都写了固定 label-width（90–150px）。窄屏下这个宽度会吃掉
+   输入框的可用空间 —— 584px 视口减去 150px 标签只剩 400px 出头，再减去内边距
+   就装不下"127.0.0.1:7930"这种值了。
+
+   统一压到上方：标签独占一行，控件满宽。用 el-form-item 的 flex-direction
+   而不是去改每个页面的 label-width 属性 —— 后者要在 11 个文件里改 11 次，
+   而且下次新增表单还会忘。
+   ========================================================================= */
+
+@media (max-width: 768px) {
+  .el-form-item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .el-form-item__label {
+    /* label-width 是行内 style，必须 !important 才能盖住。 */
+    width: auto !important;
+    max-width: 100%;
+    /* label-position="right" 的页面（Policy）由 Element 给标签加了
+       justify-content: flex-end，优先级比这里高 —— 不加 !important
+       标签会贴着右边对齐，看起来像"标签跑到控件右边去了"。 */
+    justify-content: flex-start !important;
+    padding: 0 0 var(--sp-2) !important;
+    text-align: left !important;
+    line-height: 1.5;
+  }
+
+  .el-form-item__content {
+    margin-left: 0 !important;
+    gap: var(--sp-2) 0;
+  }
+
+  /* 表单里的输入类控件占满整行。
+     只针对".el-form-item__content 的直接子元素"，避免误伤嵌套结构
+     （比如封禁规则那行"数字+单位"需要保持在一行）。 */
+  .el-form-item__content > .el-input,
+  .el-form-item__content > .el-select,
+  .el-form-item__content > .el-textarea {
+    width: 100%;
+  }
 }

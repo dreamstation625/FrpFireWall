@@ -265,7 +265,7 @@ defineExpose({ runCheck })
 
 .ver-label {
   font-size: 13px;
-  color: #8a919f;
+  color: var(--text-tertiary);
   min-width: 68px;
 }
 
@@ -284,7 +284,7 @@ defineExpose({ runCheck })
 
 .ver-sub {
   font-size: 12px;
-  color: #8a919f;
+  color: var(--text-tertiary);
   margin-top: 6px;
 }
 
@@ -311,7 +311,7 @@ defineExpose({ runCheck })
 
 .assets-title {
   font-size: 13px;
-  color: #8a919f;
+  color: var(--text-tertiary);
   margin-bottom: 6px;
 }
 
@@ -333,7 +333,7 @@ defineExpose({ runCheck })
 }
 
 .asset-size {
-  color: #8a919f;
+  color: var(--text-tertiary);
   font-size: 12px;
 }
 
