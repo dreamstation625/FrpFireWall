@@ -148,12 +148,13 @@ func ValidAccessMode(m string) bool { return m == AccessModeCode || m == AccessM
 const (
 	// DefaultAccessDurationHours 是 7 天，与界面默认档位一致。
 	DefaultAccessDurationHours = 7 * 24
-	// DefaultAccessFailWindowSeconds 10 分钟内失败 5 次即封禁。
+	// DefaultAccessFailWindowSeconds 10 分钟内失败 10 次即封禁。
 	//
-	// 10 分钟 / 5 次是个不误伤正常人的量：手滑输错一两次不会触发，而对着
-	// 认证页暴力枚举访问码的，5 次之内必然要换 IP。
+	// 10 分钟 / 10 次：手滑输错两三次不会触发，而对着认证页暴力枚举访问码的，
+	// 10 次之内必然要换 IP。放宽到 10 次是因为有人用不同设备、或先打了错字
+	// 再试几次，5 次对正常人不算宽裕。
 	DefaultAccessFailWindowSeconds = 600
-	DefaultAccessFailThreshold     = 5
+	DefaultAccessFailThreshold     = 10
 	// DefaultAccessBanHours 默认封 1 小时。够让人放弃，又不至于把共用出口的
 	// 整间办公室关一整天。
 	DefaultAccessBanHours = 1

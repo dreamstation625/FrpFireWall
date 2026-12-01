@@ -19,6 +19,23 @@
     --warn: #c2410c;
     --shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 12px 32px -8px rgba(16, 24, 40, .12);
     --radius: 16px;
+    /* 下面这几组是原 color-mix() 的等价静态值。
+       为什么要替掉：color-mix 在部分内嵌 WebView / 旧内核里会让**整条声明块**
+       被丢弃，症状是"某个元素突然没有背景色"，很难联想到这里。
+       认证页要嵌进二进制、面对未知的访客浏览器，不能赌这个能力。 */
+    --brand-12: #e9efff;   /* brand 12% 混白 */
+    --brand-7: #f2f5ff;    /* brand 7% 混白 */
+    --brand-16: #dde7ff;   /* brand 16% 混白 */
+    --brand-30: #c7d7ff;   /* brand 30% 混白 */
+    --brand-45: #7b3bff;   /* brand 45% 混品牌紫（渐变的第二段） */
+    --brand-70: #1d4fd8;   /* brand 70% 混深（logo 阴影） */
+    --field-bg: #fafbfe;   /* bg 55% + card */
+    --warn-bg: #fdf3ef;
+    --warn-line: #f2cdbd;
+    --ok-bg: #eef8f2;
+    --ok-line: #c6e8d5;
+    --ok-12: #e6f5ec;
+    --tab-on-line: #c7d7ff;
   }
   @media (prefers-color-scheme: dark) {
     /* 访客的浏览器可能在深色模式。这里给一套等价的深色值，
@@ -31,6 +48,20 @@
       --ink-3: #737e8f;
       --line: #262c36;
       --brand: #5c8bff;
+      --brand-12: #1b2740;
+      --brand-7: #171f31;
+      --brand-16: #223355;
+      --brand-30: #2c4374;
+      --brand-45: #7b3bff;
+      --brand-70: #16347f;
+      --field-bg: #1b2029;
+      --warn-bg: #2a1a14;
+      --warn-line: #5c3222;
+      --ok-bg: #12251a;
+      --ok-line: #23503a;
+      --ok-12: #152a1e;
+      /* 深色下描边要更亮一点才看得见 */
+      --tab-on-line: #2f4a86;
       --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 16px 40px -12px rgba(0, 0, 0, .7);
     }
   }
@@ -40,8 +71,8 @@
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
                  "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     background:
-      radial-gradient(1100px 600px at 12% -8%, color-mix(in oklab, var(--brand) 12%, transparent), transparent 62%),
-      radial-gradient(900px 500px at 100% 0%, color-mix(in oklab, var(--brand) 7%, transparent), transparent 55%),
+      radial-gradient(1100px 600px at 12% -8%, var(--brand-12), transparent 62%),
+      radial-gradient(900px 500px at 100% 0%, var(--brand-7), transparent 55%),
       var(--bg);
     color: var(--ink);
     display: grid;
@@ -56,9 +87,9 @@
   }
   .brand .dot {
     width: 26px; height: 26px; border-radius: 9px;
-    background: linear-gradient(155deg, var(--brand), color-mix(in oklab, var(--brand) 45%, #7b3bff));
+    background: linear-gradient(155deg, var(--brand), var(--brand-45));
     display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 13px;
-    box-shadow: 0 4px 12px -4px color-mix(in oklab, var(--brand) 70%, transparent);
+    box-shadow: 0 4px 12px -4px rgba(47, 107, 255, .45);
   }
   .brand b { color: var(--ink); font-weight: 600; letter-spacing: .2px; }
 
@@ -80,42 +111,62 @@
   .input {
     width: 100%; height: 44px; padding: 0 13px;
     border: 1px solid var(--line); border-radius: 10px;
-    background: color-mix(in oklab, var(--bg) 55%, var(--card));
+    background: var(--field-bg);
     color: var(--ink); font-size: 14.5px; font-family: inherit;
     outline: none; transition: border-color .15s, box-shadow .15s, background .15s;
   }
   .input::placeholder { color: var(--ink-3); }
   .input:focus {
     border-color: var(--brand); background: var(--card);
-    box-shadow: 0 0 0 3.5px color-mix(in oklab, var(--brand) 16%, transparent);
+    box-shadow: 0 0 0 3.5px var(--brand-16);
   }
   /* Tab：只在两种凭据都存在时出现，所以平时是 hidden 的。
      样式刻意做得比输入框弱 —— 它是"选入口"，不是页面主体。 */
+  /* 分段控件。
+     原来靠"选中项变白 + 一点阴影"来表示，问题是白色和卡片底色太接近，
+     两个 Tab 看上去都没有被选中 —— 访客要先猜哪个是当前入口。
+     现在改成选中项用品牌色的浅底 + 品牌色文字 + 细描边，
+     对比明确但比实心按钮轻，不会和下面的主按钮抢注意力。 */
   .tabs {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 4px;
-    padding: 4px;
-    margin: 0 0 16px;
+    gap: 6px;
+    margin: 0 0 18px;
+    padding: 5px;
     background: var(--bg-2, #f2f4f7);
-    border-radius: 10px;
+    border-radius: 12px;
   }
   .tab {
     appearance: none;
-    border: 0;
+    border: 1px solid transparent;
     background: transparent;
-    color: var(--ink-2);
-    font-size: 13px;
+    /* 用 ink-2 而不是 ink-3：ink-3 在 --bg-2 上对比度只有 2.68，
+       访客要先看清"哪个没选中"，那个字必须读得清楚。 */
+    color: var(--ink-2, #5a6474);
+    font-size: 13.5px;
     font-weight: 500;
-    padding: 8px 0;
-    border-radius: 7px;
+    letter-spacing: .01em;
+    padding: 9px 0;
+    border-radius: 8px;
     cursor: pointer;
-    transition: background .15s, color .15s;
+    transition: background .16s ease, color .16s ease, border-color .16s ease,
+                box-shadow .16s ease;
+  }
+  .tab:hover:not(.on) {
+    color: var(--ink);
+    background: rgba(255, 255, 255, .6);
+  }
+  .tab:focus-visible {
+    outline: 2px solid var(--brand);
+    outline-offset: 2px;
   }
   .tab.on {
-    background: var(--card, #fff);
-    color: var(--ink);
-    box-shadow: 0 1px 2px rgba(16, 24, 40, .08);
+    /* 不用 color-mix()：它在部分内嵌 WebView 里会让整条声明失效，
+       表现为"选中了但看不见"。这里全部用确定的色值。 */
+    background: var(--card, #ffffff);
+    color: var(--brand);
+    border-color: var(--tab-on-line, #c7d7ff);
+    box-shadow: 0 1px 2px rgba(16, 24, 40, .06);
   }
 
   .code-input {
@@ -141,24 +192,13 @@
   .msg.show { display: block; }
   .msg.err {
     color: var(--warn);
-    background: color-mix(in oklab, var(--warn) 8%, var(--card));
-    border-color: color-mix(in oklab, var(--warn) 26%, transparent);
+    background: var(--warn-bg);
+    border-color: var(--warn-line);
   }
   .msg.ok {
     color: var(--ok);
-    background: color-mix(in oklab, var(--ok) 8%, var(--card));
-    border-color: color-mix(in oklab, var(--ok) 26%, transparent);
-  }
-
-  .meta {
-    margin-top: 20px; padding-top: 16px; border-top: 1px dashed var(--line);
-    display: grid; gap: 8px; font-size: 12.5px; color: var(--ink-2);
-  }
-  .meta div { display: flex; justify-content: space-between; gap: 12px; }
-  .meta span:last-child { color: var(--ink); font-variant-numeric: tabular-nums; }
-  .meta .mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 12px;
+    background: var(--ok-bg);
+    border-color: var(--ok-line);
   }
 
   /* 已认证状态 */
@@ -167,7 +207,7 @@
   .tick {
     width: 56px; height: 56px; margin: 4px auto 16px; border-radius: 50%;
     display: grid; place-items: center;
-    background: color-mix(in oklab, var(--ok) 12%, var(--card));
+    background: var(--ok-12);
     color: var(--ok);
   }
   .done h2 { margin: 0 0 8px; font-size: 17px; }
@@ -179,7 +219,7 @@
   }
   .spin {
     display: inline-block; width: 14px; height: 14px; vertical-align: -2px;
-    border: 2px solid color-mix(in oklab, var(--brand) 30%, transparent);
+    border: 2px solid var(--brand-30);
     border-top-color: var(--brand); border-radius: 50%;
     animation: sp .7s linear infinite; margin-right: 7px;
   }
@@ -238,7 +278,6 @@
         <button type="submit" id="btn">验证并进入</button>
       </form>
 
-      <div class="meta" id="meta" hidden></div>
     </div>
 
     <div class="done" id="view-done">
@@ -279,19 +318,6 @@
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
-  }
-
-  function renderMeta() {
-    // 有效期在凭据上（每条可以不同），所以这里不报"本次有效期" ——
-    // 认证通过后由 renderDone 用返回的实际剩余时间来说，比预先猜更准。
-    var rows = [];
-    if (info.scope) rows.push(['覆盖范围', esc(info.scope)]);
-    if (info.fail_threshold > 0) rows.push(['失败上限', esc(info.fail_threshold) + ' 次']);
-    if (!rows.length) return;
-    $('meta').innerHTML = rows.map(function (r) {
-      return '<div><span>' + r[0] + '</span><span class="mono">' + r[1] + '</span></div>';
-    }).join('');
-    $('meta').hidden = false;
   }
 
   // method 是当前选中的认证方式。同时有两种凭据时由 Tab 决定，
@@ -367,7 +393,6 @@
           return;
         }
         renderForm();
-        renderMeta();
       });
   }
 

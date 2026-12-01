@@ -95,9 +95,19 @@
         </el-form-item>
 
         <el-form-item>
-          <el-button type="primary" :loading="saving" :disabled="!dirty" @click="save">
-            保存
-          </el-button>
+          <!-- 没有改动时禁用是刻意的（没东西可存），但空着的按钮容易被当成坏了。
+               用 tooltip 说清"为什么点不了"，比让它一直可点、点了没反应更好。 -->
+          <el-tooltip
+            :content="dirty ? '保存这些设置' : '还没有改动'"
+            placement="top"
+            :show-after="300"
+          >
+            <span class="save-wrap">
+              <el-button type="primary" :loading="saving" :disabled="!dirty" @click="save">
+                保存
+              </el-button>
+            </span>
+          </el-tooltip>
           <el-button v-if="dirty" @click="reset">还原</el-button>
         </el-form-item>
       </el-form>
@@ -204,14 +214,48 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="" width="126" align="right">
+        <!-- 操作列。
+             三个文字按钮需要约 148px（el-button 默认左右各 8px padding），
+             而原来的列宽只有 126px —— 最左边的「编辑」被裁掉了，
+             用户只看到「停用 删除」。
+             改成图标按钮后每个只要 28px，三个加起来不到 100px，
+             同时给标签加 title 与 aria-label（图标按钮必须有无障碍名）。 -->
+        <el-table-column label="" width="118" align="right">
           <template #default="{ row }">
             <div class="row-actions">
-              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button link @click="toggleEnabled(row)">
-                {{ row.enabled ? '停用' : '启用' }}
-              </el-button>
-              <el-button link type="danger" @click="removeCredential(row)">删除</el-button>
+              <el-tooltip content="编辑" placement="top" :show-after="400">
+                <el-button
+                  class="icon-btn"
+                  link
+                  type="primary"
+                  aria-label="编辑"
+                  @click="openEdit(row)"
+                >
+                  <el-icon><Edit /></el-icon>
+                </el-button>
+              </el-tooltip>
+              <el-tooltip :content="row.enabled ? '停用' : '启用'" placement="top" :show-after="400">
+                <el-button
+                  class="icon-btn"
+                  link
+                  :type="row.enabled ? 'info' : 'success'"
+                  :aria-label="row.enabled ? '停用' : '启用'"
+                  @click="toggleEnabled(row)"
+                >
+                  <el-icon><SwitchButton /></el-icon>
+                </el-button>
+              </el-tooltip>
+              <el-tooltip content="删除" placement="top" :show-after="400">
+                <el-button
+                  class="icon-btn"
+                  link
+                  type="danger"
+                  aria-label="删除"
+                  @click="removeCredential(row)"
+                >
+                  <el-icon><Delete /></el-icon>
+                </el-button>
+              </el-tooltip>
             </div>
           </template>
         </el-table-column>
@@ -405,6 +449,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Delete, Edit, SwitchButton } from '@element-plus/icons-vue'
 import api from '@/api'
 
 interface Preset {
@@ -1066,15 +1111,47 @@ onMounted(async () => {
   font-weight: 400;
 }
 
+/* disabled 的按钮不接收鼠标事件，tooltip 会失效。
+   外面包一层 span 承接 hover 即可。 */
+.save-wrap {
+  display: inline-flex;
+}
+
 .row-actions {
   display: flex;
   justify-content: flex-end;
   align-items: center;
-  gap: var(--sp-3);
-  /* 操作列窄，禁止换行把三个按钮挤成两行。 */
+  /* 4px：2px 时三个图标几乎连成一片，误点率会高；
+     再大又会让它们在窄列里散开。 */
+  gap: 4px;
   white-space: nowrap;
-  /* 贴右边缘时留出与卡片内边距一致的呼吸，否则按钮像贴到框上。 */
   padding-right: var(--sp-1);
+}
+
+/* 图标按钮：等宽等高，去掉 el-button 默认的 8px 横向 padding。
+   统一 28×28 是因为鼠标点击目标最小建议 24px，28 在窄列里也放得下三个。 */
+.row-actions .icon-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  margin: 0;
+  border-radius: var(--r-sm);
+  font-size: 15px;
+  transition: background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.row-actions .icon-btn:hover {
+  background: var(--bg-subtle);
+}
+
+/* 图标与按钮同层居中：el-button 内部是 flex，图标自带行高会让它在某些
+   字体下偏上，显式居中。 */
+.row-actions .icon-btn :deep(.el-icon) {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 /* 凭据表的名称列固定宽度，避免长名字把类型列挤走。 */
