@@ -202,7 +202,9 @@ const backendTag = computed(() => {
 const geoTag = computed(() => {
   const g = sys.info?.geoip
   if (!g) return { type: 'info' as const, text: '未知' }
-  if (g.stale) return { type: 'warning' as const, text: '已过期' }
+  // 只是"建议更新"，不是数据失效 —— 标签也别写成"已过期"，
+  // 那会让管理员以为属地判定已经不可信。
+  if (g.suggest_update) return { type: 'warning' as const, text: '建议更新' }
   if (g.country_loaded || g.region_loaded) return { type: 'success' as const, text: '已加载' }
   return { type: 'info' as const, text: '未加载' }
 })

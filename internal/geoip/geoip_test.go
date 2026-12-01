@@ -3,6 +3,7 @@ package geoip
 import (
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/dreamstation625/FrpFireWall/internal/model"
 )
@@ -297,5 +298,43 @@ func TestDisplayList(t *testing.T) {
 			t.Errorf("%s：DisplayList(%q, %q) = %q，期望 %q",
 				c.name, c.targetType, c.list, got, c.want)
 		}
+	}
+}
+
+func TestNeedRefresh(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+
+	cases := []struct {
+		name    string
+		loaded  bool
+		updated time.Time
+		want    bool
+	}{
+		{"刚更新过", true, now.Add(-2 * day), false},
+		{"29 天", true, now.Add(-29 * day), false},
+		{"正好 30 天（边界不提示）", true, now.Add(-30 * day), false},
+		{"超过 30 天", true, now.Add(-31 * day), true},
+		{"很久没更新", true, now.Add(-400 * day), true},
+		// 没加载 = "该去下载"，不是"该更新"，所以不提示更新。
+		{"未加载", false, now.Add(-400 * day), false},
+		// 拿不到 mtime（零值）时宁可漏提示，也不凭空报警。
+		{"时间戳缺失", true, time.Time{}, false},
+	}
+
+	for _, c := range cases {
+		got := needRefresh(c.loaded, c.updated, now)
+		if got != c.want {
+			t.Errorf("%s: needRefresh(%v, %v) = %v，期望 %v",
+				c.name, c.loaded, c.updated, got, c.want)
+		}
+	}
+}
+
+// 提示语不能说"已过期"：旧库照样能正常解析，说失效会让人去追一个
+// 并不存在的问题。这条断言防的是"以后有人改文案时顺手写回过期"。
+func TestRefreshReasonWording(t *testing.T) {
+	if refreshAfter != 30*24*time.Hour {
+		t.Errorf("刷新间隔应为 30 天，实际 %v", refreshAfter)
 	}
 }

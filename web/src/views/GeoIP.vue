@@ -12,8 +12,16 @@
         </div>
       </div>
 
-      <div v-if="stale" class="alert-note" style="margin-bottom: 14px">
-        {{ status?.reason || '数据库可能需要更新。' }}
+      <!-- 语气是"建议"不是"告警"：库照样能用，只是距上次更新已久。
+           写成"已过期"会让人以为属地判定已经不可信，去追一个并不存在的问题。 -->
+      <div v-if="suggestUpdate" class="suggest-note">
+        <span class="suggest-icon">i</span>
+        <div class="suggest-body">
+          <div class="suggest-text">{{ status?.reason || '属地数据库距上次更新已久。' }}</div>
+          <div class="suggest-sub">
+            不影响现有解析，旧库仍可正常查询；想拿到最新的 IP 段归属，点下面的「下载更新」即可。
+          </div>
+        </div>
       </div>
 
       <div v-if="downloading" class="alert-note" style="margin-bottom: 14px">
@@ -249,7 +257,7 @@ const MIRROR_KEY = 'frpfirewall.geoip.mirror'
 
 const loading = ref(false)
 const status = ref<any>(null)
-const stale = ref(false)
+const suggestUpdate = ref(false)
 const threshold = ref(10)
 
 const sources = ref<any[]>([])
@@ -351,7 +359,7 @@ async function load() {
       api.geoSources() as any,
     ])
     status.value = s
-    stale.value = !!s?.stale
+    suggestUpdate.value = !!s?.suggest_update
     threshold.value = p?.threshold ?? 10
     sources.value = src?.sources || []
     mirrors.value = src?.mirrors || []
@@ -370,7 +378,7 @@ async function doDownload(db: any) {
   try {
     const r: any = await api.geoDownload(db.src.name, mirrorId.value)
     status.value = r?.status || status.value
-    stale.value = !!status.value?.stale
+    suggestUpdate.value = !!status.value?.suggest_update
     const res = r?.result || {}
     const ver = res.version ? `，上游版本 ${res.version}` : ''
     // 回显用的是加速源的名字而不是 ID，用户在下拉里看到的就是这个名字。
@@ -398,7 +406,7 @@ async function doUpload() {
   try {
     const r: any = await api.geoUpload(uploadName.value, picked.value)
     status.value = r?.status || status.value
-    stale.value = !!status.value?.stale
+    suggestUpdate.value = !!status.value?.suggest_update
     ElMessage.success('数据库已更新并热加载')
     picked.value = null
     fileList.value = []
@@ -534,5 +542,61 @@ onMounted(load)
 
 :deep(.el-form-item) {
   margin-bottom: 16px;
+}
+
+/* 建议更新提示。
+   刻意不用 .alert-note（琥珀色告警条）—— 那条视觉语言表示"出问题了"，
+   而这里只是"可以更新了"。用中性蓝 + 圆点图标，语气降一档。 */
+.suggest-note {
+  display: flex;
+  gap: var(--sp-3);
+  align-items: flex-start;
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-md);
+  background: var(--c-brand-50);
+  border: 1px solid var(--c-brand-100);
+}
+
+/* 圆形 "i"：用文字而不是图标字体，避免为一个小圆点多载一个资源。 */
+.suggest-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border-radius: var(--r-full);
+  background: var(--c-brand-500);
+  color: #fff;
+  font-size: 11px;
+  font-style: italic;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  font-family: Georgia, 'Times New Roman', serif;
+}
+
+.suggest-body {
+  min-width: 0;
+}
+
+.suggest-text {
+  font-size: var(--fs-sm);
+  color: var(--c-brand-700);
+  line-height: 1.7;
+}
+
+.suggest-sub {
+  margin-top: 2px;
+  font-size: var(--fs-xs);
+  color: var(--text-tertiary);
+  line-height: 1.7;
+}
+
+/* 窄屏：图标与文字在极窄时改成上下排，避免文字被压到只剩几个字宽。 */
+@media (max-width: 480px) {
+  .suggest-note {
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
 }
 </style>

@@ -42,7 +42,14 @@
               <span v-if="s.geoip?.country_loaded">GeoLite2 </span>
               <span v-if="s.geoip?.region_loaded">ip2region </span>
               <span v-if="!s.geoip?.country_loaded && !s.geoip?.region_loaded">未加载</span>
-              <el-tag v-if="s.geoip?.stale" size="small" type="warning" style="margin-left:6px">已过期</el-tag>
+              <el-tag
+                v-if="s.geoip?.suggest_update"
+                size="small"
+                type="warning"
+                style="margin-left: 6px"
+              >
+                建议更新
+              </el-tag>
             </el-descriptions-item>
             <el-descriptions-item label="观察模式">
               <el-tag :type="s.guard?.dry_run ? 'warning' : 'info'" size="small">

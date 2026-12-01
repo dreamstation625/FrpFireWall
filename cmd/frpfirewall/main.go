@@ -176,7 +176,7 @@ func run(dataDir, listenOverride string) error {
 		logger.Info("属地数据库已加载",
 			"maxmind", geo.Status().CountryLoaded,
 			"ip2region", geo.Status().RegionLoaded,
-			"stale", geo.Status().Stale)
+			"suggest_update", geo.Status().SuggestUpdate)
 	}
 
 	// ---- 防火墙后端 ----
