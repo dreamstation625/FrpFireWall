@@ -35,6 +35,11 @@ type Manager struct {
 	gate *authgate.Gate
 	log  *slog.Logger
 
+	// bindWindow 是绑定失败后的重试窗口。字段而不是常量，
+	// 是为了让"绑定失败"的测试不必真等满 2 秒 —— 那是纯粹的空转，
+	// 而这条路径的行为（重试到超时报错）用一个短窗口就能完整覆盖。
+	bindWindow time.Duration
+
 	mu  sync.Mutex
 	srv *Server
 }
@@ -44,7 +49,7 @@ func NewManager(gate *authgate.Gate, log *slog.Logger) *Manager {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Manager{gate: gate, log: log}
+	return &Manager{gate: gate, log: log, bindWindow: bindRetryWindow}
 }
 
 // Apply 把监听调整到目标状态，返回可读的变更说明（用于日志与事件）。
@@ -105,14 +110,31 @@ func (m *Manager) Apply(enabled bool, listen string) (string, error) {
 	}
 }
 
+// bindRetryWindow 是"绑不上就重试"的时间窗。
+//
+// 换地址时典型场景是 0.0.0.0:7931 -> 127.0.0.1:7931（同一个端口、换网卡）。
+// 旧 listener 关掉后，那个 socket 可能还在 TIME_WAIT，新的绑定会报
+// EADDRINUSE —— 而管理员刚点完保存，看到"失败"只会以为是程序坏了。
+// 这类冲突通常几十毫秒内就消失，所以给一个短窗口重试，而不是直接失败。
+const bindRetryWindow = 2 * time.Second
+
 // startLocked 起监听。调用方持锁。
 func (m *Manager) startLocked(listen string) error {
-	srv := New(m.gate, listen, m.log)
-	if err := srv.Start(); err != nil {
-		return err
+	deadline := time.Now().Add(m.bindWindow)
+	for {
+		srv := New(m.gate, listen, m.log)
+		err := srv.Start()
+		if err == nil {
+			m.srv = srv
+			return nil
+		}
+		// 只有"地址被占用"值得重试。别的错误（地址格式不对、权限不足）
+		// 重试多少次都一样，立刻返回能让错误信息更原始、更好排查。
+		if !isAddrInUse(err) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	m.srv = srv
-	return nil
 }
 
 // stopLocked 停监听。调用方持锁。
@@ -128,6 +150,21 @@ func (m *Manager) stopLocked() {
 		m.log.Warn("认证页停止监听时出错", "err", err)
 	}
 	m.srv = nil
+}
+
+// isAddrInUse 判断错误是否是"地址已被占用"。
+//
+// 不去比较 syscall.EADDRINUSE 的具体错误值：Windows 与 Linux 的包装层不同，
+// 而 net.OpError 的文本里稳定含有 "address already in use" / "Only one usage"。
+// 这里只把它当"值得重试"的信号用，误判的代价只是多等几十毫秒。
+func isAddrInUse(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "address already in use") ||
+		strings.Contains(msg, "Only one usage") ||
+		strings.Contains(msg, "EADDRINUSE")
 }
 
 // Running 返回当前是否在监听，以及监听地址。供状态查询与测试使用。

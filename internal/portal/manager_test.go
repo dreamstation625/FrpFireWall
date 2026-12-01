@@ -26,6 +26,9 @@ func newTestManager(t *testing.T) *Manager {
 
 	gate := authgate.New(st, config.AccessConfig{FailThreshold: 5, BanHours: 1}, nil, nil)
 	m := NewManager(gate, nil)
+	// 绑定失败的用例会重试到窗口到期。生产是 2 秒，这里压到 80ms ——
+	// 验证的是"到期后报错"这个行为，不是等多久。
+	m.bindWindow = 80 * time.Millisecond
 	t.Cleanup(m.Stop)
 	return m
 }
@@ -90,13 +93,12 @@ func TestApplyStopsWhenDisabled(t *testing.T) {
 		t.Error("停用后不该还在监听")
 	}
 
-	// 端口必须真的放掉了，否则下次在同一个地址起会绑不上。
-	// 这是"关掉开关后再打开"最常见的翻车点，值得单独断言。
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		t.Fatalf("停用后端口仍被占用: %v", err)
+	// 端口必须真的放掉了，否则"关掉再打开"会绑不上。
+	// 这是这个功能最常见的翻车点，值得单独断言 —— 但要给 TIME_WAIT 留时间，
+	// 见 waitPortFree 的说明。
+	if !waitPortFree(addr) {
+		t.Fatalf("停用后端口 %s 仍被占用", addr)
 	}
-	_ = ln.Close()
 }
 
 // 开 -> 开（同地址）：什么都不做。
@@ -146,11 +148,12 @@ func TestApplySwitchesAddr(t *testing.T) {
 		t.Errorf("应当监听新地址 %s，实际 %s", newAddr, got)
 	}
 
-	// 旧地址必须已经放开。
-	if ln, err := net.Listen("tcp", oldAddr); err != nil {
-		t.Errorf("旧地址没被释放: %v", err)
-	} else {
-		_ = ln.Close()
+	// 旧地址最终必须放开。
+	// 注意是"最终"而不是"立刻"：Shutdown 关掉 listener 后，内核可能让那个
+	// socket 短暂处于 TIME_WAIT，立刻重绑会 EADDRINUSE（Linux 上尤其明显，
+	// Windows 因为默认 SO_REUSEADDR 行为不同，本地跑不出来）。
+	if !waitPortFree(oldAddr) {
+		t.Errorf("旧地址 %s 在超时内没有被释放", oldAddr)
 	}
 }
 
@@ -231,6 +234,27 @@ func TestStopIsIdempotent(t *testing.T) {
 	}
 }
 
+// waitPortFree 等端口能被重新绑定，最多 2 秒。
+//
+// 为什么要等：http.Server.Shutdown 返回时 listener 已关闭，但内核可能仍让
+// 该 socket 处于 TIME_WAIT，立刻重绑会 EADDRINUSE。这在 Linux 上是常态，
+// 而 Windows 因为默认的 SO_REUSEADDR 语义不同，本地跑不出来 ——
+// 这个用例第一次跑就是在 CI 上挂的。
+func waitPortFree(addr string) bool {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		ln, err := net.Listen("tcp", addr)
+		if err == nil {
+			_ = ln.Close()
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // httpGet 发一个 GET，只关心状态码。
 func httpGet(url string) (int, error) {
 	cli := &http.Client{Timeout: 2 * time.Second}
@@ -240,4 +264,33 @@ func httpGet(url string) (int, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	return resp.StatusCode, nil
+}
+
+// 端口短暂被占后释放：重试窗口内应当能接上，而不是直接失败。
+//
+// 这条模拟的是换地址时的真实情形 —— 旧 listener 刚关，socket 还在
+// TIME_WAIT，新的绑定要先失败几次。没有重试的话，管理员每次改端口
+// 都会看到一次莫名其妙的"地址已被占用"。
+func TestApplyRetriesWhenAddrTemporarilyBusy(t *testing.T) {
+	m := newTestManager(t)
+	m.bindWindow = 2 * time.Second
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+
+	// 占住一会儿再放开，模拟 TIME_WAIT 消退。
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		_ = ln.Close()
+	}()
+
+	if _, err := m.Apply(true, addr); err != nil {
+		t.Fatalf("短暂占用应当靠重试接上，实际失败: %v", err)
+	}
+	if running, got := m.Running(); !running || got != addr {
+		t.Errorf("应当监听 %s，实际 running=%v addr=%s", addr, running, got)
+	}
 }
