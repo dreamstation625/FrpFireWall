@@ -23,12 +23,14 @@ import (
 	"time"
 
 	"github.com/dreamstation625/FrpFireWall/internal/api"
+	"github.com/dreamstation625/FrpFireWall/internal/authgate"
 	"github.com/dreamstation625/FrpFireWall/internal/config"
 	"github.com/dreamstation625/FrpFireWall/internal/firewall"
 	"github.com/dreamstation625/FrpFireWall/internal/frpsplugin"
 	"github.com/dreamstation625/FrpFireWall/internal/geoip"
 	"github.com/dreamstation625/FrpFireWall/internal/guard"
 	"github.com/dreamstation625/FrpFireWall/internal/model"
+	"github.com/dreamstation625/FrpFireWall/internal/portal"
 	"github.com/dreamstation625/FrpFireWall/internal/store"
 	"github.com/dreamstation625/FrpFireWall/internal/version"
 	"github.com/dreamstation625/FrpFireWall/internal/web"
@@ -210,6 +212,50 @@ func run(dataDir, listenOverride string) error {
 		return fmt.Errorf("启动封禁引擎失败: %w", err)
 	}
 
+	// ---- 访问认证 ----
+	// gate 依赖 guard 来写事件与触发封禁，guard 不依赖 gate —— 单向。
+	gate := authgate.New(st, cfg.Access, mgr, logger)
+	if err := gate.Load(); err != nil {
+		// 读不到会话不该让进程起不来：最坏情况是所有人都要重新认证一次。
+		logger.Warn("恢复访问认证会话失败，本次启动视为无人认证", "err", err)
+	}
+	if cfg.Access.Enabled {
+		logger.Info("访问认证已启用",
+			"mode", cfg.Access.Mode,
+			"ports", cfg.Access.Ports.String(),
+			"duration_hours", cfg.Access.DurationHours,
+			"portal", cfg.Access.PortalListen,
+		)
+	} else {
+		logger.Info("访问认证未启用")
+	}
+
+	// 认证页单独一个监听：它是给访客看的，必须对公网可达。
+	// 开关关掉时**不监听**：一个空着的对公网端口没有存在理由。
+	var portalSrv *portal.Server
+	if cfg.Access.Enabled {
+		portalSrv = portal.New(gate, cfg.Access.PortalListen, logger)
+		if err := portalSrv.Start(); err != nil {
+			return err
+		}
+	}
+
+	// 会话过期清理：判定路径只跳过过期行，真正删库交给这个循环。
+	go func() {
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if n := gate.PurgeExpired(); n > 0 {
+					logger.Info("清理过期访问认证会话", "count", n)
+				}
+			}
+		}
+	}()
+
 	// ---- frps 插件服务 ----
 	pluginSrv := frpsplugin.New(cfg.Frps.PluginListen, cfg.Frps.PluginPath, mgr, logger, func() bool {
 		p, err := st.GetPolicy()
@@ -217,13 +263,14 @@ func run(dataDir, listenOverride string) error {
 			return true // 读不到策略时默认放行，避免把自己锁死
 		}
 		return p.FailMode != "close"
-	})
+	}).WithGate(gate)
 	if err := pluginSrv.Start(); err != nil {
 		return err
 	}
 
 	// ---- HTTP 面板 ----
 	srv := api.New(cfg, st, geo, mgr, drv, report, jwtSecret, cfg.Server.Auth.Username, passHash, web.FS(), logger)
+	srv.SetAccessGate(gate)
 
 	httpSrv := &http.Server{
 		Addr:              cfg.Server.Listen,
@@ -267,6 +314,9 @@ func run(dataDir, listenOverride string) error {
 
 	_ = httpSrv.Shutdown(shutdownCtx)
 	_ = pluginSrv.Stop(shutdownCtx)
+	if portalSrv != nil {
+		_ = portalSrv.Stop(shutdownCtx)
+	}
 	cancel()
 
 	logger.Info("已退出")

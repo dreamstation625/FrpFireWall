@@ -32,6 +32,27 @@ const (
 	KeyTrustedProxies = "cfg.frps.trusted_proxies"
 	KeyGuardEnabled   = "cfg.guard.enabled"
 	KeyGuardDryRun    = "cfg.guard.dry_run"
+
+	// ---- 访问认证（authgate）----
+	//
+	// 凭据两项（访问码、账号密码）用独立的键，不带 cfg. 前缀以外的形态差异，
+	// 但**不进 ToSettings 的常规集合**：它们是凭据而不是普通配置，
+	// 由专门的读写接口维护（见 handlers_access.go），避免有人调 PUT /config
+	// 时顺手把哈希写成空串、把认证清掉。
+	KeyAccessEnabled      = "cfg.access.enabled"
+	KeyAccessPortalListen = "cfg.access.portal_listen"
+	KeyAccessMode         = "cfg.access.mode"
+	KeyAccessProtectAll   = "cfg.access.protect_all"
+	KeyAccessPorts        = "cfg.access.ports"
+	KeyAccessProxies      = "cfg.access.proxies"
+	KeyAccessDuration     = "cfg.access.duration_hours"
+	KeyAccessFailWindow   = "cfg.access.fail_window_seconds"
+	KeyAccessFailThresh   = "cfg.access.fail_threshold"
+	KeyAccessBanHours     = "cfg.access.ban_hours"
+	KeyAccessUser         = "cfg.access.user"
+	KeyAccessCodeHash     = "access_code_hash"
+	KeyAccessUserHash     = "access_user_hash"
+
 	KeyLogLevel       = "cfg.log.level"
 	KeyLogFile        = "cfg.log.file"
 	KeyUpdateEnabled  = "cfg.update.enabled"
@@ -47,25 +68,36 @@ const (
 // ToSettings 把配置摊平成键值对，用于写入数据库。
 func (c *Config) ToSettings() map[string]string {
 	return map[string]string{
-		KeyBackend:        c.Backend,
-		KeyServerListen:   c.Server.Listen,
-		KeyTLSEnabled:     strconv.FormatBool(c.Server.TLS.Enabled),
-		KeyTLSCertFile:    c.Server.TLS.CertFile,
-		KeyTLSKeyFile:     c.Server.TLS.KeyFile,
-		KeyAuthUsername:   c.Server.Auth.Username,
-		KeyTokenTTLHours:  strconv.Itoa(c.Server.Auth.TokenTTLHours),
-		KeyPluginListen:   c.Frps.PluginListen,
-		KeyPluginPath:     c.Frps.PluginPath,
-		KeyBindPort:       strconv.Itoa(c.Frps.BindPort),
-		KeyProxyPorts:     c.Frps.ProxyPorts.String(),
-		KeyTrustedProxies: strings.Join(c.Frps.TrustedProxies, ","),
-		KeyGuardEnabled:   strconv.FormatBool(c.Guard.Enabled),
-		KeyGuardDryRun:    strconv.FormatBool(c.Guard.DryRun),
-		KeyLogLevel:       c.Log.Level,
-		KeyLogFile:        c.Log.File,
-		KeyUpdateEnabled:  strconv.FormatBool(c.Update.Enabled),
-		KeyUpdateRepo:     c.Update.Repo,
-		KeyEventRetention: strconv.Itoa(c.Event.RetentionDays),
+		KeyBackend:            c.Backend,
+		KeyServerListen:       c.Server.Listen,
+		KeyTLSEnabled:         strconv.FormatBool(c.Server.TLS.Enabled),
+		KeyTLSCertFile:        c.Server.TLS.CertFile,
+		KeyTLSKeyFile:         c.Server.TLS.KeyFile,
+		KeyAuthUsername:       c.Server.Auth.Username,
+		KeyTokenTTLHours:      strconv.Itoa(c.Server.Auth.TokenTTLHours),
+		KeyPluginListen:       c.Frps.PluginListen,
+		KeyPluginPath:         c.Frps.PluginPath,
+		KeyBindPort:           strconv.Itoa(c.Frps.BindPort),
+		KeyProxyPorts:         c.Frps.ProxyPorts.String(),
+		KeyTrustedProxies:     strings.Join(c.Frps.TrustedProxies, ","),
+		KeyGuardEnabled:       strconv.FormatBool(c.Guard.Enabled),
+		KeyGuardDryRun:        strconv.FormatBool(c.Guard.DryRun),
+		KeyAccessEnabled:      strconv.FormatBool(c.Access.Enabled),
+		KeyAccessPortalListen: c.Access.PortalListen,
+		KeyAccessMode:         c.Access.Mode,
+		KeyAccessProtectAll:   strconv.FormatBool(c.Access.ProtectAll),
+		KeyAccessPorts:        c.Access.Ports.String(),
+		KeyAccessProxies:      strings.Join(c.Access.Proxies, ","),
+		KeyAccessDuration:     strconv.Itoa(c.Access.DurationHours),
+		KeyAccessFailWindow:   strconv.Itoa(c.Access.FailWindowSeconds),
+		KeyAccessFailThresh:   strconv.Itoa(c.Access.FailThreshold),
+		KeyAccessBanHours:     strconv.Itoa(c.Access.BanHours),
+		KeyAccessUser:         c.Access.AccessUser,
+		KeyLogLevel:           c.Log.Level,
+		KeyLogFile:            c.Log.File,
+		KeyUpdateEnabled:      strconv.FormatBool(c.Update.Enabled),
+		KeyUpdateRepo:         c.Update.Repo,
+		KeyEventRetention:     strconv.Itoa(c.Event.RetentionDays),
 	}
 }
 
@@ -112,6 +144,48 @@ func FromSettings(m map[string]string) (*Config, error) {
 	}
 	c.Guard.Enabled = parseBool(m[KeyGuardEnabled], c.Guard.Enabled)
 	c.Guard.DryRun = parseBool(m[KeyGuardDryRun], c.Guard.DryRun)
+
+	// 访问认证。凭据两项（访问码 / 账号密码哈希）不在 ToSettings 里，但这里
+	// 必须读 —— 否则重启之后认证方式还在、凭据没了，等于把已经设好密码的
+	// 门户悄悄改回"谁都不用密码"。它们只由 FromSettings 单向读取，
+	// 由 handlers_access 的专用接口写入。
+	c.Access.Enabled = parseBool(m[KeyAccessEnabled], c.Access.Enabled)
+	if v := strings.TrimSpace(m[KeyAccessPortalListen]); v != "" {
+		c.Access.PortalListen = v
+	}
+	if v := strings.TrimSpace(m[KeyAccessMode]); v != "" {
+		c.Access.Mode = v
+	}
+	c.Access.ProtectAll = parseBool(m[KeyAccessProtectAll], c.Access.ProtectAll)
+	if v := m[KeyAccessPorts]; strings.TrimSpace(v) != "" {
+		// 解析不了保持空集合，交给 normalizeAccess 决定是否报错：
+		// 开启状态下三类覆盖都没有会被拒绝（那是"以为受保护、实际没管"的陷阱），
+		// 关闭状态下空集合无害。
+		if ports, err := portrange.Parse(v); err == nil {
+			c.Access.Ports = ports
+		}
+	}
+	if v := m[KeyAccessProxies]; strings.TrimSpace(v) != "" {
+		// 用逗号分隔存：代理名里不会出现逗号（frp 的 proxyName 不接受），
+		// 而这一列人类要读（备份、手工改库），用 JSON 数组反而更难看清。
+		c.Access.Proxies = strings.Split(v, ",")
+	}
+	if v := parseInt(m[KeyAccessDuration], -1); v >= 0 {
+		c.Access.DurationHours = v
+	}
+	if v := parseInt(m[KeyAccessFailWindow], 0); v > 0 {
+		c.Access.FailWindowSeconds = v
+	}
+	if v := parseInt(m[KeyAccessFailThresh], 0); v > 0 {
+		c.Access.FailThreshold = v
+	}
+	if v := parseInt(m[KeyAccessBanHours], -1); v >= 0 {
+		c.Access.BanHours = v
+	}
+	c.Access.AccessUser = strings.TrimSpace(m[KeyAccessUser])
+	c.Access.CodeHash = strings.TrimSpace(m[KeyAccessCodeHash])
+	c.Access.UserHash = strings.TrimSpace(m[KeyAccessUserHash])
+
 	if v := strings.TrimSpace(m[KeyLogLevel]); v != "" {
 		c.Log.Level = v
 	}

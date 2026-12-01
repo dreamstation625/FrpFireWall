@@ -277,6 +277,7 @@ curl -fsSL $SCRIPT | sudo bash -s -- update --pre --mirror https://ghfast.top/
 | [按地区拦截](docs/FEATURES.md#按地区拦截国家--省份--城市) | 名单条目选地区类型，命中即封该 IP（不预先占内核） |
 | [黑名单封禁范围](docs/FEATURES.md#黑名单的封禁范围) | 每条可选「全端口」/「仅 frp 端口」/「自定义端口」 |
 | [服务器出口 IP](docs/FEATURES.md#服务器出口-ip) | 探测本机公网出口并提示加白名单，避免自锁 |
+| [访问认证](docs/FEATURES.md#访问认证) | 访客先过认证页（访问码 / 账号密码）才允许访问指定端口，按来源 IP 放行、失败封禁 |
 | [防火墙拦截统计](docs/FEATURES.md#防火墙拦截统计) | 内核实际丢包统计（与事件日志是两套数字，别相加） |
 | [事件日志](docs/FEATURES.md#事件日志记了什么) | 时间 / 类别 / IP / 属地 / 账号 / 代理 / 详情 / 操作者 |
 

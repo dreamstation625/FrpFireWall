@@ -3,6 +3,7 @@ import {
   CircleClose,
   Document,
   Files,
+  Key,
   Link,
   Location,
   Odometer,
@@ -73,6 +74,12 @@ const routes = [
         name: 'frps',
         component: () => import('@/views/Frps.vue'),
         meta: { title: 'frp 接入', icon: Link },
+      },
+      {
+        path: 'access',
+        name: 'access',
+        component: () => import('@/views/Access.vue'),
+        meta: { title: '访问认证', icon: Key },
       },
       {
         path: 'events',

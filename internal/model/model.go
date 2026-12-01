@@ -77,6 +77,13 @@ const (
 	// 界面上要分别显示，排障时也要一眼看出是"他来得太频繁"还是"他就是那个
 	// 地区的人"。
 	SourceRule = "rule"
+	// SourceAuth 访问认证连续失败触发的封禁。
+	//
+	// 单独一个来源而不是复用 SourceAuto：这两种封禁的**范围**不一样 ——
+	// 自动封禁是全端口（频次超限说明对方在攻击整台机器），而认证失败封的只是
+	// 受保护端口那一组（他只证明了自己猜不出访问码，不该连带被封掉 SSH）。
+	// 界面上"为什么封我"的答案也不同。
+	SourceAuth = "auth"
 )
 
 // 封禁状态
@@ -103,6 +110,13 @@ const (
 	EvtConfig       = "config"
 	EvtGeoIP        = "geoip"
 	EvtAuth         = "auth"
+	// EvtAccess 是「访问认证」（authgate）这一层的事件：认证成功、认证失败、
+	// 以及因重复失败触发的封禁。
+	//
+	// 与 EvtAuth 分开：那一个是**面板管理员**登录，这一个是**访客**访问被保护的
+	// 隧道端口。两者混在一列里，排障时就没法回答"到底是有人在撞面板，还是
+	// 有人在撞隧道"。
+	EvtAccess = "access"
 )
 
 // ACLEntry 黑白名单条目。黑白名单共用一张表，用 Kind 区分。
@@ -347,8 +361,56 @@ type Event struct {
 	Actor     string    `gorm:"size:64" json:"actor"`
 }
 
-// CounterSample 一次采样里某条受管规则的丢包计数快照。
+// AccessSession 是一次「访问认证」通过的记录。
 //
+// 认证状态只能按**来源 IP**记，不能按浏览器 cookie：frps 的 NewUserConn 回调
+// 只给 remote_addr，拿不到任何 HTTP 头。所以「这个 IP 认证过」是本程序能给
+// 插件层提供的全部信息 —— 浏览器 cookie 只是用来让认证页免去重复输入，
+// 真正决定放不放行的是**连接来源 IP**。
+//
+// 由此有一条必须讲清的边界：同一个出口 IP 后面的所有人共享一次认证（NAT、
+// 公司出口、运营商 CGNAT 都是这样）。这是 "按 IP 放行" 这个模型的固有代价，
+// 而不是实现缺陷 —— 想按人区分只能上真正的 TCP 代理层。
+type AccessSession struct {
+	ID uint `gorm:"primaryKey" json:"id"`
+	// IP 是来源地址（单个 IP，不含端口）。唯一索引，一个 IP 只有一条有效记录：
+	// 重复认证等价于续期，不该在表里留一串历史行。
+	IP string `gorm:"uniqueIndex;size:64;not null" json:"ip"`
+	// ExpiresAt 为 nil 表示永久有效（选了「永久」档）。
+	ExpiresAt *time.Time `gorm:"index" json:"expires_at"`
+	// Method 记录这次是怎么通过的：code（访问码）| user（用户名 + 密码）。
+	// 审计用 —— "这条会话是谁放进来的"在共用访问码的场景下是唯一线索。
+	Method string `gorm:"size:8;not null" json:"method"`
+	// User 是账号模式下通过的用户名，访问码模式留空。
+	User string `gorm:"size:64" json:"user"`
+	// Country / Province 是认证时的属地快照，仅供界面展示。
+	Country   string    `gorm:"size:64" json:"country"`
+	Province  string    `gorm:"size:64" json:"province"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Permanent 表示永久有效。
+func (a *AccessSession) Permanent() bool { return a.ExpiresAt == nil }
+
+// Remaining 返回剩余有效期；永久返回 -1，已过期返回 0。与 BanRecord 同一套语义。
+func (a *AccessSession) Remaining(now time.Time) time.Duration {
+	if a.ExpiresAt == nil {
+		return -1
+	}
+	d := a.ExpiresAt.Sub(now)
+	if d < 0 {
+		return 0
+	}
+	return d
+}
+
+// Active 判断该会话在 now 时刻是否仍然有效。
+func (a *AccessSession) Active(now time.Time) bool {
+	return a.ExpiresAt == nil || a.ExpiresAt.After(now)
+}
+
+// CounterSample 一次采样里某条受管规则的丢包计数快照。//
 // 存它是为了两件事：画趋势图，以及算"最近一批新增多少"。计数本身来自内核、
 // 规则重建就归零，所以表里存的是**一个个读数**而不是累加出来的总量 ——
 // 总量由读的时候做差得出（差值为负说明这中间重建过规则，见 guard 的采样说明）。

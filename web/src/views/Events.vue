@@ -179,6 +179,7 @@ const categories = [
   { value: 'config', label: '配置变更' },
   { value: 'geoip', label: '属地库' },
   { value: 'auth', label: '面板认证' },
+  { value: 'access', label: '访问认证' },
 ]
 
 const events = ref<any[]>([])
@@ -215,6 +216,11 @@ function catType(c: string) {
     case 'config':
     case 'rule_change':
     case 'auth':
+      return 'warning'
+    // 访问认证的事件既可能是"通过"（正常）也可能是"被拒"（要看一眼）：
+    // 归到 warning 而不是 success，是为了让"有人在反复被拒"在列表里
+    // 一眼能扫出来 —— 那往往正是有人在猜访问码。
+    case 'access':
       return 'warning'
     case 'unban':
     default:

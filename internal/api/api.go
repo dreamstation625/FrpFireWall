@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/dreamstation625/FrpFireWall/internal/authgate"
 	"github.com/dreamstation625/FrpFireWall/internal/config"
 	"github.com/dreamstation625/FrpFireWall/internal/firewall"
 	"github.com/dreamstation625/FrpFireWall/internal/geoip"
@@ -53,6 +54,9 @@ type Server struct {
 	// 服务器公网出口 IP 探测（带缓存，只在被调用时才出网）
 	myip *myip.Resolver
 
+	// gate 是访问认证。可能为 nil（未接入时），所有用到它的地方都要判空。
+	gate *authgate.Gate
+
 	startedAt time.Time
 	webFS     fs.FS
 }
@@ -91,6 +95,9 @@ func New(
 		loginLim:  newLoginLimiter(),
 	}
 }
+
+// SetAccessGate 接入访问认证。启动阶段调用一次。
+func (s *Server) SetAccessGate(g *authgate.Gate) { s.gate = g }
 
 // SetDriver 在切换防火墙后端后更新引用。
 func (s *Server) SetDriver(drv firewall.Driver, report *firewall.Report) {
@@ -207,6 +214,18 @@ func (s *Server) Routes() http.Handler {
 		// 保存后立即重算内核规则，不需要重启。
 		auth.GET("/frps/protect-ports", s.handleGetFrpsProtectPorts)
 		auth.PUT("/frps/protect-ports", s.handleUpdateFrpsProtectPorts)
+
+		// ---- 访问认证 ----
+		//
+		// 凭据（访问码 / 账号密码）单独两个接口，**不并进 PUT /config**：
+		// 那份配置会被设置页整体提交一次，把凭据一起放进去意味着任何一次
+		// "改监听地址"的保存都会顺带把密码哈希写一遍 —— 前端拿到的哈希是空的
+		// （json:"-"），于是保存完认证就被清掉了。这个坑在别的项目里踩过。
+		auth.GET("/access", s.handleGetAccess)
+		auth.PUT("/access", s.handleUpdateAccess)
+		auth.PUT("/access/credential", s.handleUpdateAccessCredential)
+		auth.GET("/access/sessions", s.handleListAccessSessions)
+		auth.POST("/access/sessions/revoke", s.handleRevokeAccessSessions)
 	}
 
 	s.mountWeb(r)

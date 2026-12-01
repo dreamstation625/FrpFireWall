@@ -28,6 +28,7 @@ type Config struct {
 	Server ServerConfig `json:"server"`
 	Frps   FrpsConfig   `json:"frps"`
 	Guard  GuardConfig  `json:"guard"`
+	Access AccessConfig `json:"access"`
 	Log    LogConfig    `json:"log"`
 	Update UpdateConfig `json:"update"`
 	Event  EventConfig  `json:"event"`
@@ -94,6 +95,122 @@ type LogConfig struct {
 	File  string `json:"file"`
 }
 
+// AccessConfig 是「访问认证」的配置：访客要先打开认证页，通过之后才能访问
+// 受保护端口上的隧道。
+//
+// 与 Server.Auth（面板管理员登录）完全是两回事，别合并：那个决定"谁能管这台
+// 机器"，这个决定"谁能用这些隧道"。两者的有效期档位、封禁力度、误封代价都不同。
+type AccessConfig struct {
+	// Enabled 总开关。关掉时不产生任何认证页行为，插件层也不拒绝任何连接。
+	Enabled bool `json:"enabled"`
+
+	// PortalListen 是认证页的监听地址，独立于面板。
+	//
+	// 单独一个端口而不是挂在面板路径下，理由是这两个入口面向的人群和暴露面
+	// 完全不同：面板是管理员入口（有 JWT、有登录限速、可能只绑内网），
+	// 认证页要让**所有访客**打开（必然对公网）。混在同一个监听上，"给访客
+	// 开一个不需要登录的路径"这件事本身就是在削弱面板的边界。
+	//
+	// 默认 0.0.0.0:7931 —— 与面板的 7930 相邻，便于记忆；绑回环的话访客打不开，
+	// 这个功能就等于没开。
+	PortalListen string `json:"portal_listen"`
+
+	// Mode 认证方式：code（统一访问码）| user（用户名 + 密码）。
+	//
+	// 两种方式互斥而不是并存：并存意味着"猜对访问码也算过"，而访问码是共用
+	// 弱口令，等于把账号密码那道门绕过。想换方式就切这一项。
+	Mode string `json:"mode"`
+
+	// CodeHash 是访问码的 bcrypt 哈希，只对 Mode=code 有意义。
+	//
+	// 存哈希而不是明文：这份配置会随备份、导出、截图一起流出，明文的访问码
+	// 等于把受保护端口直接公开。
+	CodeHash string `json:"-"`
+
+	// AccessUser / UserHash 是账号模式下的用户名与密码哈希（bcrypt）。
+	// 只对 Mode=user 有意义。
+	AccessUser string `json:"user"`
+	UserHash   string `json:"-"`
+
+	// ProtectAll 为 true 时，**所有**隧道都要先认证，忽略 Ports / Proxies。
+	//
+	// 加这个开关是因为"逐个列"在两种场景下都不好用：隧道多的时候列起来烦，
+	// 而随机端口 / 负载均衡组根本列不出端口号。打开它之后判定不再依赖"学到端口"
+	// 这件事，认的是"这条连接走的是本机 frps"本身。
+	//
+	// 与下面的列表是**互斥**关系（打开时列表被忽略），不是叠加：
+	// 叠加会让界面出现"全部 + 还勾着三个"这种没法解释的状态。
+	ProtectAll bool `json:"protect_all"`
+
+	// Ports 是需要认证的目的端口集合。
+	//
+	// 只有落在集合里的连接会被要求先认证 —— 里面通常放 Web 面板、管理后台这类
+	// 想给外人看的隧道，而 SSH / 数据库这类干脆不配代理端口、或者不放进这个集合。
+	//
+	// 与 Proxies 是**并集**关系：命中任一即要求认证。端口用来应对"这条隧道配了
+	// 固定端口"，代理名用来应对"端口列不出来或会变"。
+	Ports portrange.Set `json:"ports"`
+
+	// Proxies 是需要认证的代理（隧道）名，精确匹配、大小写敏感。
+	//
+	// 为什么需要它：目的端口来自 NewProxy 回调学到的固定 remotePort，
+	// 随机端口、负载均衡组、UDP 代理都学不到 —— 那类隧道按端口永远匹配不上，
+	// 而代理名在 NewProxy / NewUserConn 两个回调里都有，是隧道的稳定身份。
+	//
+	// 精确匹配而不是子串：`web` 命中 `web-10` 会让"只保护 web"变成"顺带保护
+	// web-10 到 web-99"，而那种错误在界面上完全看不出来。
+	Proxies []string `json:"proxies"`
+
+	// DurationHours 是认证通过后的有效期，单位小时。0 表示永久。
+	//
+	// 用小时这一种单位而不是"档位字符串"：档位是界面的事（1h/12h/1d/3d/7d/30d/
+	// 永久），存成小时只有一种解释，读的时候不用再解析一遍文本。
+	// 界面上的档位换算见 model.AccessDurationPresets。
+	DurationHours int `json:"duration_hours"`
+
+	// FailWindowSeconds / FailThreshold：这么多秒内失败达到这么多次，
+	// 就把该来源 IP 封在受保护端口上。
+	//
+	// 与 Policy 的频控窗口分开配置：访问认证是**人**在手动敲密码，正常人的
+	// 错误节奏和 frpc 心跳/重连的频率完全不是一回事，共用一套阈值只会两头不讨好。
+	FailWindowSeconds int `json:"fail_window_seconds"`
+	FailThreshold     int `json:"fail_threshold"`
+
+	// BanHours 是认证失败封禁的时长，单位小时。0 表示永久。
+	//
+	// 同样独立于 Policy 的阶梯封禁：这里的第一级就该比"重复登录"重一些
+	// （猜访问码是明确的攻击行为），但也不该默认永久 —— 共用出口 IP 后面
+	// 可能坐着整间办公室。
+	BanHours int `json:"ban_hours"`
+}
+
+// 认证方式取值。
+const (
+	AccessModeCode = "code"
+	AccessModeUser = "user"
+)
+
+// ValidAccessMode 判断认证方式取值是否合法。
+func ValidAccessMode(m string) bool { return m == AccessModeCode || m == AccessModeUser }
+
+// 访问认证的默认值。
+const (
+	// DefaultAccessDurationHours 是 7 天，与界面默认档位一致。
+	DefaultAccessDurationHours = 7 * 24
+	// DefaultAccessFailWindowSeconds 10 分钟内失败 5 次即封禁。
+	//
+	// 10 分钟 / 5 次是个不误伤正常人的量：手滑输错一两次不会触发，而对着
+	// 认证页暴力枚举访问码的，5 次之内必然要换 IP。
+	DefaultAccessFailWindowSeconds = 600
+	DefaultAccessFailThreshold     = 5
+	// DefaultAccessBanHours 默认封 1 小时。够让人放弃，又不至于把共用出口的
+	// 整间办公室关一整天。
+	DefaultAccessBanHours = 1
+	// DefaultAccessPortalListen 是认证页的默认监听地址。
+	// 与面板 7930 相邻，绑定所有网卡 —— 访客要能打开它。
+	DefaultAccessPortalListen = "0.0.0.0:7931"
+)
+
 // UpdateConfig 控制面板的版本更新检查。
 type UpdateConfig struct {
 	// Enabled 为 false 时完全不做在线检查。纯内网或不允许出网的服务器可关掉，
@@ -148,6 +265,15 @@ func Default() *Config {
 		Guard: GuardConfig{
 			Enabled: true,
 			DryRun:  false,
+		},
+		Access: AccessConfig{
+			Enabled:           false,
+			PortalListen:      DefaultAccessPortalListen,
+			Mode:              AccessModeCode,
+			DurationHours:     DefaultAccessDurationHours,
+			FailWindowSeconds: DefaultAccessFailWindowSeconds,
+			FailThreshold:     DefaultAccessFailThreshold,
+			BanHours:          DefaultAccessBanHours,
 		},
 		Log: LogConfig{
 			Level: "info",
@@ -235,6 +361,71 @@ func (c *Config) normalize() error {
 	if err := validateRepoSlug(c.Update.Repo); err != nil {
 		return err
 	}
+	return c.normalizeAccess()
+}
+
+// normalizeAccess 校验并归一「访问认证」这一段。
+//
+// 单独一个函数而不是继续往 normalize 里堆：这一段有跨字段约束（方式决定
+// 该有哪份凭据、开关决定端口能不能空），堆在通用归一化里会和"缺了就补默认值"
+// 的语义混在一起 —— 那一段的规矩是"缺失就回落"，而这里有些组合必须报错。
+//
+// 报错而不是静默纠正的方向是一致的：**会让防护变松的那种组合一律报错**。
+// 比如"开了认证但没端口"如果静默放过，用户以为受了保护、实际一个端口都没管。
+func (c *Config) normalizeAccess() error {
+	a := &c.Access
+	if strings.TrimSpace(a.PortalListen) == "" {
+		a.PortalListen = DefaultAccessPortalListen
+	}
+	if a.Mode == "" {
+		a.Mode = AccessModeCode
+	}
+	if !ValidAccessMode(a.Mode) {
+		return fmt.Errorf("访问认证方式只能是 %s 或 %s，当前 %q",
+			AccessModeCode, AccessModeUser, a.Mode)
+	}
+	if a.DurationHours < 0 {
+		return fmt.Errorf("认证有效期不能为负数（当前 %d 小时）；填 0 表示永久", a.DurationHours)
+	}
+	if a.FailWindowSeconds <= 0 {
+		a.FailWindowSeconds = DefaultAccessFailWindowSeconds
+	}
+	if a.FailThreshold <= 0 {
+		a.FailThreshold = DefaultAccessFailThreshold
+	}
+	if a.BanHours < 0 {
+		return fmt.Errorf("认证失败封禁时长不能为负数（当前 %d 小时）；填 0 表示永久", a.BanHours)
+	}
+	a.Ports = a.Ports.Normalize()
+	a.Proxies = normalizeProxyNames(a.Proxies)
+
+	if !a.Enabled {
+		// 关掉时不做额外校验：用户可能先把开关关掉、再去整理凭据和端口。
+		// 这时报"凭据没配"只会挡住他关掉这个功能。
+		return nil
+	}
+
+	// 下面这些只在开启时才有意义 —— 关着的时候它们是"草稿"，不该拦人。
+	//
+	// 三种覆盖方式（全部 / 端口 / 代理名）至少要有一种：都没有等于"开了开关
+	// 但一个隧道都管不住"，那是界面上看不出来的空转。
+	if !a.ProtectAll && len(a.Ports) == 0 && len(a.Proxies) == 0 {
+		return fmt.Errorf("开启访问认证时至少要指定一类保护对象：" +
+			"选「全部隧道」，或列出需要认证的端口 / 代理名")
+	}
+	switch a.Mode {
+	case AccessModeCode:
+		if strings.TrimSpace(a.CodeHash) == "" {
+			return fmt.Errorf("访问认证方式为「访问码」时必须先设置访问码")
+		}
+	case AccessModeUser:
+		if strings.TrimSpace(a.AccessUser) == "" {
+			return fmt.Errorf("访问认证方式为「用户名 + 密码」时必须填写用户名")
+		}
+		if strings.TrimSpace(a.UserHash) == "" {
+			return fmt.Errorf("访问认证方式为「用户名 + 密码」时必须先设置密码")
+		}
+	}
 	return nil
 }
 
@@ -263,6 +454,54 @@ func validateRepoSlug(s string) error {
 		}
 	}
 	return nil
+}
+
+// Validate 单独校验这一段。供只持有 AccessConfig 的调用方（面板的访问认证
+// 接口、authgate 保存前的检查）使用 —— 那条路径上没有整个 Config。
+//
+// 实现是把这段塞进一份默认配置里再跑一遍通用归一化：规矩只能有一份，
+// 在这里重写一遍必然出现"整体保存能过、单独保存过不了"。
+func (a *AccessConfig) Validate() error {
+	c := Default()
+	c.Access = *a
+	if err := c.normalizeAccess(); err != nil {
+		return err
+	}
+	*a = c.Access
+	return nil
+}
+
+// ToSettings 把这一段摊平成键值对。凭据两项不在其中（见 KeyAccessCodeHash 的说明）。
+func (a *AccessConfig) ToSettings() map[string]string {
+	c := Default()
+	c.Access = *a
+	return c.ToSettings()
+}
+
+// normalizeProxyNames 去空、去重并保持输入顺序。代理名的大小写**不动**：
+// frp 的代理名是大小写敏感的标识符，归一化大小写会让"配了 Web"匹配不上 "web"，
+// 而那是一条永远不会命中的规则（界面上照样显示已配置）。
+func normalizeProxyNames(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // Validate 供配置写入前调用，保证入库的都是可用值。

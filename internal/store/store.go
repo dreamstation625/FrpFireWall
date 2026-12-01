@@ -80,6 +80,7 @@ func (s *Store) migrate() error {
 		&model.RuleChange{},
 		&model.FirewallProfile{},
 		&model.Setting{},
+		&model.AccessSession{},
 	)
 }
 
@@ -777,4 +778,62 @@ func (s *Store) ListRuleChanges(page, size int) (*Page[model.RuleChange], error)
 		return nil, err
 	}
 	return &Page[model.RuleChange]{Items: items, Total: total, Page: page, Size: size}, nil
+}
+
+// ---------- 访问认证会话 ----------
+
+// UpsertAccessSession 写入或续期一条认证会话。
+//
+// 按 IP 唯一：重复认证等价于续期，不堆历史行（那张表会被认证页每次刷新读一遍，
+// 留着几百条历史记录只是让现在谁还通着更难看清）。
+func (s *Store) UpsertAccessSession(a *model.AccessSession) error {
+	now := time.Now()
+	a.UpdatedAt = now
+	if a.CreatedAt.IsZero() {
+		a.CreatedAt = now
+	}
+	return s.db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "ip"}},
+		DoUpdates: clause.AssignmentColumns([]string{"expires_at", "method", "user", "country", "province", "updated_at"}),
+	}).Create(a).Error
+}
+
+// AccessSession 按 IP 取一条会话。不存在返回 (nil, nil)。
+func (s *Store) AccessSession(ip string) (*model.AccessSession, error) {
+	var rows []model.AccessSession
+	if err := s.db.Where("ip = ?", ip).Limit(1).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return &rows[0], nil
+}
+
+// AccessSessions 返回全部会话，按到期时间升序（永久排最后，界面上一眼看到谁快过期）。
+func (s *Store) AccessSessions() ([]model.AccessSession, error) {
+	var out []model.AccessSession
+	err := s.db.Order("expires_at IS NULL, expires_at ASC, id ASC").Find(&out).Error
+	return out, err
+}
+
+// DeleteAccessSession 按 IP 解除一条会话。
+func (s *Store) DeleteAccessSession(ip string) (int64, error) {
+	tx := s.db.Where("ip = ?", ip).Delete(&model.AccessSession{})
+	return tx.RowsAffected, tx.Error
+}
+
+// DeleteAccessSessions 批量解除。
+func (s *Store) DeleteAccessSessions(ips []string) (int64, error) {
+	if len(ips) == 0 {
+		return 0, nil
+	}
+	tx := s.db.Where("ip IN ?", ips).Delete(&model.AccessSession{})
+	return tx.RowsAffected, tx.Error
+}
+
+// PurgeExpiredAccessSessions 清掉已过期的会话。永久会话（expires_at IS NULL）保留。
+func (s *Store) PurgeExpiredAccessSessions(now time.Time) (int64, error) {
+	tx := s.db.Where("expires_at IS NOT NULL AND expires_at <= ?", now).Delete(&model.AccessSession{})
+	return tx.RowsAffected, tx.Error
 }

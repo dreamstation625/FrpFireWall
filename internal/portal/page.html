@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>访问认证</title>
+<style>
+  :root {
+    --bg: #f4f6fb;
+    --card: #ffffff;
+    --ink: #16181d;
+    --ink-2: #5a6474;
+    --ink-3: #8d97a7;
+    --line: #e6eaf2;
+    --brand: #2f6bff;
+    --brand-ink: #ffffff;
+    --ok: #0f9d58;
+    --warn: #c2410c;
+    --shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 12px 32px -8px rgba(16, 24, 40, .12);
+    --radius: 16px;
+  }
+  @media (prefers-color-scheme: dark) {
+    /* 访客的浏览器可能在深色模式。这里给一套等价的深色值，
+       而不是靠滤镜反色 —— 反色会让品牌色变脏。 */
+    :root {
+      --bg: #0e1116;
+      --card: #171b22;
+      --ink: #eef1f6;
+      --ink-2: #a3adbd;
+      --ink-3: #737e8f;
+      --line: #262c36;
+      --brand: #5c8bff;
+      --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 16px 40px -12px rgba(0, 0, 0, .7);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+                 "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    background:
+      radial-gradient(1100px 600px at 12% -8%, color-mix(in oklab, var(--brand) 12%, transparent), transparent 62%),
+      radial-gradient(900px 500px at 100% 0%, color-mix(in oklab, var(--brand) 7%, transparent), transparent 55%),
+      var(--bg);
+    color: var(--ink);
+    display: grid;
+    place-items: center;
+    padding: 28px 18px calc(28px + env(safe-area-inset-bottom));
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { width: 100%; max-width: 404px; }
+  .brand {
+    display: flex; align-items: center; gap: 10px;
+    margin: 0 0 18px 4px; color: var(--ink-2); font-size: 13px;
+  }
+  .brand .dot {
+    width: 26px; height: 26px; border-radius: 9px;
+    background: linear-gradient(155deg, var(--brand), color-mix(in oklab, var(--brand) 45%, #7b3bff));
+    display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 13px;
+    box-shadow: 0 4px 12px -4px color-mix(in oklab, var(--brand) 70%, transparent);
+  }
+  .brand b { color: var(--ink); font-weight: 600; letter-spacing: .2px; }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 26px 24px 22px;
+  }
+  h1 { margin: 0 0 6px; font-size: 20px; letter-spacing: .2px; }
+  .sub { margin: 0 0 22px; color: var(--ink-2); font-size: 13px; line-height: 1.65; }
+
+  .field { margin-bottom: 14px; }
+  label {
+    display: block; margin: 0 0 7px 2px;
+    font-size: 12.5px; color: var(--ink-2); font-weight: 500;
+  }
+  .input {
+    width: 100%; height: 44px; padding: 0 13px;
+    border: 1px solid var(--line); border-radius: 10px;
+    background: color-mix(in oklab, var(--bg) 55%, var(--card));
+    color: var(--ink); font-size: 14.5px; font-family: inherit;
+    outline: none; transition: border-color .15s, box-shadow .15s, background .15s;
+  }
+  .input::placeholder { color: var(--ink-3); }
+  .input:focus {
+    border-color: var(--brand); background: var(--card);
+    box-shadow: 0 0 0 3.5px color-mix(in oklab, var(--brand) 16%, transparent);
+  }
+  .code-input {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    letter-spacing: .12em; font-size: 16px; text-align: center;
+  }
+  button {
+    width: 100%; height: 45px; margin-top: 8px;
+    border: 0; border-radius: 10px; cursor: pointer;
+    background: var(--brand); color: var(--brand-ink);
+    font-size: 14.5px; font-weight: 600; font-family: inherit; letter-spacing: .3px;
+    transition: transform .08s, filter .15s, opacity .15s;
+  }
+  button:hover:not(:disabled) { filter: brightness(1.06); }
+  button:active:not(:disabled) { transform: translateY(1px); }
+  button:disabled { opacity: .55; cursor: default; }
+
+  .msg {
+    display: none; margin: 0 0 16px; padding: 10px 12px;
+    border-radius: 10px; font-size: 13px; line-height: 1.6;
+    border: 1px solid transparent; word-break: break-word;
+  }
+  .msg.show { display: block; }
+  .msg.err {
+    color: var(--warn);
+    background: color-mix(in oklab, var(--warn) 8%, var(--card));
+    border-color: color-mix(in oklab, var(--warn) 26%, transparent);
+  }
+  .msg.ok {
+    color: var(--ok);
+    background: color-mix(in oklab, var(--ok) 8%, var(--card));
+    border-color: color-mix(in oklab, var(--ok) 26%, transparent);
+  }
+
+  .meta {
+    margin-top: 20px; padding-top: 16px; border-top: 1px dashed var(--line);
+    display: grid; gap: 8px; font-size: 12.5px; color: var(--ink-2);
+  }
+  .meta div { display: flex; justify-content: space-between; gap: 12px; }
+  .meta span:last-child { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .meta .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+  }
+
+  /* 已认证状态 */
+  .done { display: none; text-align: center; padding: 6px 0 2px; }
+  .done.show { display: block; }
+  .tick {
+    width: 56px; height: 56px; margin: 4px auto 16px; border-radius: 50%;
+    display: grid; place-items: center;
+    background: color-mix(in oklab, var(--ok) 12%, var(--card));
+    color: var(--ok);
+  }
+  .done h2 { margin: 0 0 8px; font-size: 17px; }
+  .done p { margin: 0; color: var(--ink-2); font-size: 13px; line-height: 1.7; }
+
+  .foot {
+    margin: 16px 4px 0; text-align: center;
+    font-size: 12px; color: var(--ink-3); line-height: 1.7;
+  }
+  .spin {
+    display: inline-block; width: 14px; height: 14px; vertical-align: -2px;
+    border: 2px solid color-mix(in oklab, var(--brand) 30%, transparent);
+    border-top-color: var(--brand); border-radius: 50%;
+    animation: sp .7s linear infinite; margin-right: 7px;
+  }
+  @keyframes sp { to { transform: rotate(360deg); } }
+  @media (max-width: 420px) {
+    .card { padding: 22px 18px 18px; border-radius: 14px; }
+    h1 { font-size: 19px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand">
+    <div class="dot">FF</div>
+    <div><b>FrpFireWall</b> · 访问认证</div>
+  </div>
+
+  <div class="card">
+    <div id="view-form">
+      <h1 id="title">需要认证</h1>
+      <p class="sub" id="sub">此服务仅对已认证的访客开放。通过验证后即可访问。</p>
+
+      <div class="msg" id="msg"></div>
+
+      <form id="f" autocomplete="off">
+        <div class="field" id="f-code">
+          <label for="code">访问码</label>
+          <input id="code" class="input code-input" type="password" inputmode="text"
+                 autocomplete="off" placeholder="请输入访问码" spellcheck="false">
+        </div>
+
+        <div class="field" id="f-user" hidden>
+          <label for="user">用户名</label>
+          <input id="user" class="input" type="text" autocomplete="username"
+                 placeholder="用户名" spellcheck="false">
+        </div>
+        <div class="field" id="f-pass" hidden>
+          <label for="pass">密码</label>
+          <input id="pass" class="input" type="password" autocomplete="current-password"
+                 placeholder="密码">
+        </div>
+
+        <button type="submit" id="btn">验证并进入</button>
+      </form>
+
+      <div class="meta" id="meta" hidden></div>
+    </div>
+
+    <div class="done" id="view-done">
+      <div class="tick">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20 6L9 17l-5-5"/>
+        </svg>
+      </div>
+      <h2>已通过认证</h2>
+      <p id="done-text">现在可以访问受保护的服务了。</p>
+    </div>
+  </div>
+
+  <!-- 默认留空：认证通过后由脚本填入「已认证来源：<IP>」。
+       不写固定说明文字，页面只保留任务必需的信息。 -->
+  <p class="foot" id="foot"></p>
+</div>
+
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var msg = $('msg'), btn = $('btn'), form = $('f');
+  var info = null;
+
+  function show(text, kind) {
+    msg.textContent = text;
+    msg.className = 'msg show ' + (kind || 'err');
+  }
+  function hideMsg() { msg.className = 'msg'; }
+
+  function setBusy(busy, label) {
+    btn.disabled = busy;
+    btn.innerHTML = busy ? '<span class="spin"></span>' + (label || '验证中…') : '验证并进入';
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function renderMeta() {
+    var rows = [];
+    if (info.scope) rows.push(['适用范围', esc(info.scope)]);
+    if (info.duration_label) rows.push(['本次有效期', esc(info.duration_label)]);
+    if (info.fail_threshold > 0) rows.push(['失败上限', esc(info.fail_threshold) + ' 次 / 10 分钟']);
+    if (!rows.length) return;
+    $('meta').innerHTML = rows.map(function (r) {
+      return '<div><span>' + r[0] + '</span><span class="mono">' + r[1] + '</span></div>';
+    }).join('');
+    $('meta').hidden = false;
+  }
+
+  function renderForm() {
+    var code = info.mode !== 'user';
+    $('f-code').hidden = !code;
+    $('f-user').hidden = code;
+    $('f-pass').hidden = code;
+    if (!code) {
+      $('title').textContent = '需要登录';
+      $('sub').textContent = '此服务仅对已认证的访客开放。请输入用户名与密码。';
+    }
+    setTimeout(function () { (code ? $('code') : $('user')).focus(); }, 60);
+  }
+
+  function renderDone(d) {
+    $('view-form').style.display = 'none';
+    $('view-done').classList.add('show');
+    var text = '现在可以访问受保护的服务了。';
+    if (d && d.permanent) {
+      text = '本次认证永久有效，现在可以访问受保护的服务了。';
+    } else if (d && d.remaining) {
+      text = '本次认证有效期 ' + d.remaining + '，现在可以访问受保护的服务了。';
+    }
+    $('done-text').textContent = text;
+    $('foot').textContent = d && d.ip ? '已认证来源：' + d.ip : '';
+  }
+
+  function post(url, body) {
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+      credentials: 'same-origin'
+    }).then(function (r) {
+      return r.json().catch(function () { return { ok: false, error: '服务返回了无法解析的响应' }; })
+        .then(function (j) { return { status: r.status, body: j }; });
+    });
+  }
+
+  function loadInfo() {
+    return fetch('/api/access/info', { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j || !j.ok) throw new Error((j && j.error) || '无法读取认证配置');
+        info = j.data;
+        if (!info.enabled) {
+          show('管理员尚未开启访问认证，请联系管理员。');
+          btn.disabled = true;
+          return;
+        }
+        renderForm();
+        renderMeta();
+      });
+  }
+
+  function loadStatus() {
+    return fetch('/api/access/status', { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j && j.ok && j.data && j.data.authenticated) renderDone(j.data);
+      });
+  }
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    hideMsg();
+    var body;
+    if (info && info.mode === 'user') {
+      body = { user: $('user').value.trim(), pass: $('pass').value };
+      if (!body.user || !body.pass) { show('请填写用户名与密码'); return; }
+    } else {
+      body = { code: $('code').value.trim() };
+      if (!body.code) { show('请输入访问码'); return; }
+    }
+    setBusy(true);
+    post('/api/access/login', body).then(function (r) {
+      setBusy(false);
+      if (r.body && r.body.ok) {
+        renderDone(r.body.data);
+        return;
+      }
+      var text = (r.body && r.body.error) || '认证失败，请重试';
+      if (r.status === 429) text = text + '（这个页面也有人在使用）';
+      show(text);
+      var input = info && info.mode === 'user' ? $('pass') : $('code');
+      input.value = '';
+      input.focus();
+    }).catch(function () {
+      setBusy(false);
+      show('网络异常，无法提交认证，请稍后重试');
+    });
+  });
+
+  loadInfo().then(loadStatus).catch(function (err) {
+    show(err && err.message ? err.message : '无法加载认证页');
+    btn.disabled = true;
+  });
+})();
+</script>
+</body>
+</html>

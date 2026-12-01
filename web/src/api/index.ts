@@ -165,6 +165,18 @@ export const api = {
   frpsProtectPorts: () => http.get('/frps/protect-ports'),
   updateFrpsProtectPorts: (body: Record<string, unknown>) =>
     http.put('/frps/protect-ports', body),
+
+  // ---- 访问认证 ----
+  getAccess: () => http.get('/access'),
+  // 非凭据部分（开关 / 端口 / 有效期 / 失败策略）。部分更新：只传改过的字段。
+  updateAccess: (body: Record<string, unknown>) => http.put('/access', body),
+  // 凭据单独走这个接口：并进 updateAccess 会让"改个端口"的保存顺带把凭据清空
+  // （前端拿不到哈希，回传的必然是空串）。
+  updateAccessCredential: (body: Record<string, unknown>) =>
+    http.put('/access/credential', body),
+  accessSessions: () => http.get('/access/sessions'),
+  revokeAccessSessions: (body: Record<string, unknown>) =>
+    http.post('/access/sessions/revoke', body),
 }
 
 export default api

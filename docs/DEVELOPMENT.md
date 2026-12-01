@@ -268,6 +268,8 @@ FrpFireWall/
 │   ├── store/              GORM + 纯 Go SQLite 数据层
 │   ├── firewall/           iptables / nftables 驱动、探测与计数解析
 │   ├── guard/              判定引擎、滑窗、细分规则、封禁与同步
+│   ├── authgate/           访问认证：会话（按 IP）、凭据校验、失败封禁
+│   ├── portal/             访客认证页（独立监听，内嵌单文件 HTML）
 │   ├── geoip/              MaxMind Country / City + ip2region 属地解析
 │   ├── frpsplugin/         frps httpPlugins 协议实现
 │   ├── portrange/          端口区间解析与后端渲染
