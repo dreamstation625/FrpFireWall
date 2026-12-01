@@ -398,6 +398,90 @@ flowchart LR
     style Panel fill:#064e3b,color:#d1fae5,stroke:#10b981
 ```
 
+### 一条连接进来后的判定顺序
+
+上图是「谁在哪一层拦」。这张是插件回调内部**逐条判定**的顺序 —— 每一步命中就结束，
+后面的不再执行。顺序本身是设计的一部分，注释里写明了为什么不能调换。
+
+**先短路的三种「不用再看」**（命中即结束，代价最低）：
+
+```mermaid
+flowchart LR
+    In(["连接到达"]) --> A{"系统保护地址<br/>回环 / 内网"}
+    A -->|"是"| OK1["放行<br/>封了只会锁死自己"]
+    A -->|"否"| B{"白名单<br/>IP / 地区"}
+    B -->|"命中"| OK2["放行<br/>永不封禁"]
+    B -->|"未命中"| C{"手动黑名单"}
+    C -->|"命中"| NO1["拒绝"]
+    C -->|"未命中"| Next(["继续判定 →"])
+    classDef dec fill:#1e293b,color:#e2e8f0,stroke:#64748b
+    classDef ok fill:#052e16,color:#bbf7d0,stroke:#22c55e
+    classDef no fill:#450a0a,color:#fecaca,stroke:#dc2626
+    class A,B,C dec
+    class OK1,OK2 ok
+    class NO1 no
+    classDef io fill:#0f172a,color:#94a3b8,stroke:#475569
+    class In,Next io
+```
+
+**再处理「已知的坏来源」**（这部分会落封禁）：
+
+```mermaid
+flowchart LR
+    In(["继续判定"]) --> A{"地区黑名单"}
+    A -->|"命中"| NO1["拒绝并封禁"]
+    A -->|"未命中"| B{"活跃封禁"}
+    B -->|"在封禁中"| NO2["拒绝并回报<br/>剩余时长"]
+    B -->|"不在"| C{"可信回源<br/>CDN / 反代"}
+    C -->|"是"| OK1["放行<br/>跳过封禁决策"]
+    C -->|"否"| D{"全局地域名单"}
+    D -->|"命中"| NO3["拒绝并封禁"]
+    D -->|"未命中"| E{"细分规则<br/>命中即拦截"}
+    E -->|"命中"| NO4["拒绝并封禁<br/>不计数/不限速"]
+    E -->|"未命中"| Next(["进入频控 →"])
+    classDef dec fill:#1e293b,color:#e2e8f0,stroke:#64748b
+    classDef ok fill:#052e16,color:#bbf7d0,stroke:#22c55e
+    classDef no fill:#450a0a,color:#fecaca,stroke:#dc2626
+    class A,B,C,D,E dec
+    class OK1 ok
+    class NO1,NO2,NO3,NO4 no
+    classDef io fill:#0f172a,color:#94a3b8,stroke:#475569
+    class In,Next io
+```
+
+**最后是频控**（这一步才会计数）：
+
+```mermaid
+flowchart LR
+    In(["进入频控"]) --> A["取频控参数<br/>规则优先/全局"]
+    A --> B["计入滑动窗口"]
+    B --> C{"达到阈值"}
+    C -->|"是"| NO1["拒绝<br/>按阶梯封禁"]
+    C -->|"否"| D{"令牌桶限速"}
+    D -->|"超速"| NO2["拒绝<br/>不封禁"]
+    D -->|"通过"| OK["放行"]
+    classDef dec fill:#1e293b,color:#e2e8f0,stroke:#64748b
+    classDef ok fill:#052e16,color:#bbf7d0,stroke:#22c55e
+    classDef no fill:#450a0a,color:#fecaca,stroke:#dc2626
+    classDef warn fill:#78350f,color:#fde68a,stroke:#f59e0b
+    class C,D dec
+    class OK ok
+    class NO1 no
+    class NO2 warn
+    classDef io fill:#0f172a,color:#94a3b8,stroke:#475569
+    class In io
+```
+
+几个容易踩的点：
+
+- **白名单在最前**，命中就连黑名单都不看。这也是为什么「已认证来源」不是靠自动加白名单实现的 ——
+  那会让认证过一次的地址连手动拉黑都失效。现在的做法是只在频控与认证失败两处豁免。
+- **访问认证排在计数之前**：未通过认证的连接不占用频控配额，否则访客正常打开一个网页
+  （几十条连接）就会被按暴力破解封掉。
+- **频控先计数再判限速**：如果限速拒掉的连接不计数，攻击者把速率提到限速之上就永远攒不满阈值，
+  限速反而成了封禁的挡箭牌。
+- **限速只拒不放行也不封禁**，它是削峰不是惩罚。
+
 ## 文档
 
 | 文档 | 内容 |
