@@ -101,7 +101,9 @@
     padding: 26px 24px 22px;
   }
   h1 { margin: 0 0 6px; font-size: 20px; letter-spacing: .2px; }
-  .sub { margin: 0 0 22px; color: var(--ink-2); font-size: 13px; line-height: 1.65; }
+  /* 22px 太大：它和标题下的 6px 形成 1:3.7 的反差，视线到这里会"断一下"。
+     18px 既把说明与后续控件分开，又不至于像换了一屏。 */
+  .sub { margin: 0 0 18px; color: var(--ink-2); font-size: 13px; line-height: 1.65; }
 
   .field { margin-bottom: 14px; }
   label {
@@ -130,11 +132,13 @@
   .tabs {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 6px;
-    margin: 0 0 18px;
-    padding: 5px;
+    gap: 4px;
+    margin: 0 0 16px;
+    padding: 4px;
     background: var(--bg-2, #f2f4f7);
-    border-radius: 12px;
+    /* 与输入框/按钮同为 10px：这个页面上所有"块"的圆角只有两档
+       （10px 控件、16px 卡片），多出个 12px 会显得没主张。 */
+    border-radius: 10px;
   }
   .tab {
     appearance: none;
@@ -146,11 +150,28 @@
     font-size: 13.5px;
     font-weight: 500;
     letter-spacing: .01em;
-    padding: 9px 0;
+    padding: 0;
     border-radius: 8px;
     cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     transition: background .16s ease, color .16s ease, border-color .16s ease,
                 box-shadow .16s ease;
+
+  }
+
+  /* 用 .tabs .tab（两个类）压过后面那条 `button { width:100%; height:45px;
+     margin-top:8px }` —— 三个都是它给的麻烦：
+       · height:45px 让 Tab 比输入框高、比预期高 5px
+       · margin-top:8px 让容器凭空多出 8px，就是"上面空了一大块"的来源
+       · width:100% 在 grid 里无影响，但显式改掉更清楚
+     单靠 .tab 不够：两者 specificity 相同，而 button{} 在文件更后面。
+     只改 .tab 而没注意顺序，会得到"规则写了但不生效"的假象。 */
+  .tabs .tab {
+    width: auto;
+    height: 40px;
+    margin: 0;
   }
   .tab:hover:not(.on) {
     color: var(--ink);
