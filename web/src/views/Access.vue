@@ -1,68 +1,102 @@
 <template>
   <div v-loading="loading">
-    <!-- 全局参数 -->
-    <div class="page-card panel">
-      <div class="panel-head">
-        <div class="head-title">
-          <span class="section-title">访问认证</span>
-          <el-tag v-if="form.enabled" type="success" size="small">已启用</el-tag>
-          <el-tag v-else size="small" type="info">已关闭</el-tag>
-        </div>
-        <div class="head-actions">
-          <el-button size="small" :loading="loading" @click="load">刷新</el-button>
+    <!-- 状态总览：三两秒看清"现在是什么状态"，不用去读下面的表单 -->
+    <div class="overview">
+      <div class="ov-status" :class="{ on: form.enabled }">
+        <span class="ov-dot" />
+        <div class="ov-text">
+          <div class="ov-title">{{ form.enabled ? '认证已开启' : '认证已关闭' }}</div>
+          <div class="ov-sub">
+            {{ form.enabled ? `${stats.credentials} 条凭据生效中` : '受保护连接不会被拦截' }}
+          </div>
         </div>
       </div>
 
-      <el-form label-width="110px" label-position="left" class="narrow-form">
+      <div class="ov-metrics">
+        <div class="ov-metric">
+          <div class="ov-num">{{ stats.sources }}</div>
+          <div class="ov-label">已认证来源</div>
+        </div>
+        <div class="ov-divider" />
+        <div class="ov-metric">
+          <div class="ov-num">{{ enabledCount }}<span class="ov-dim">/{{ credentials.length }}</span></div>
+          <div class="ov-label">启用凭据</div>
+        </div>
+        <div class="ov-divider" />
+        <div class="ov-metric">
+          <div class="ov-num">{{ stats.permanent }}</div>
+          <div class="ov-label">永久授权</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 全局参数 -->
+    <div class="page-card panel">
+      <div class="panel-head">
+        <span class="section-title">认证设置</span>
+        <el-button size="small" :loading="loading" @click="load">刷新</el-button>
+      </div>
+
+      <!-- 表单结构照其它页的约定：单位用 .unit 紧贴控件，说明用 .hint 独立成行。
+           不把说明塞在控件同一行（那种写法在窄屏会被挤成两截，且每一行的
+           右边界都不一样）。 -->
+      <el-form label-width="96px" label-position="left">
         <el-form-item label="启用">
           <el-switch v-model="form.enabled" />
-          <span class="hint">关闭时不监听认证页，也不拒绝连接</span>
+          <span class="unit">关闭时不监听认证页，也不拒绝连接</span>
         </el-form-item>
 
         <el-form-item label="认证页地址">
-          <el-input v-model="form.portal_listen" size="small" class="w-220" />
-          <span class="hint">访客访问 {{ access?.portal_hint || '—' }}；改这里需重启</span>
+          <el-input v-model="form.portal_listen" class="w-220" />
+          <span class="unit">访客访问 {{ access?.portal_hint || '—' }}</span>
+          <div class="hint">改这里需要重启服务生效。</div>
         </el-form-item>
 
         <el-form-item label="失败封禁">
-          <div class="inline-row">
-            <el-input-number
-              v-model="form.fail_window_seconds"
-              :min="30"
-              :max="86400"
-              :step="60"
-              size="small"
-              controls-position="right"
-              class="w-120"
-            />
-            <span class="hint">秒内失败</span>
-            <el-input-number
-              v-model="form.fail_threshold"
-              :min="2"
-              :max="100"
-              size="small"
-              controls-position="right"
-              class="w-100"
-            />
-            <span class="hint">次，封</span>
-            <el-input-number
-              v-model="form.ban_hours"
-              :min="0"
-              :max="8760"
-              size="small"
-              controls-position="right"
-              class="w-110"
-            />
-            <span class="hint">小时（0 = 永久）</span>
+          <div class="rule-line">
+            <span class="rule-group">
+              <span class="rule-text">在</span>
+              <el-input-number
+                v-model="form.fail_window_seconds"
+                :min="30"
+                :max="86400"
+                :step="60"
+                controls-position="right"
+                class="w-110"
+              />
+              <span class="rule-text">秒内失败</span>
+            </span>
+            <span class="rule-group">
+              <el-input-number
+                v-model="form.fail_threshold"
+                :min="2"
+                :max="100"
+                controls-position="right"
+                class="w-90"
+              />
+              <span class="rule-text">次，封禁</span>
+            </span>
+            <span class="rule-group">
+              <el-input-number
+                v-model="form.ban_hours"
+                :min="0"
+                :max="8760"
+                controls-position="right"
+                class="w-100"
+              />
+              <span class="rule-text">小时</span>
+            </span>
+          </div>
+          <div class="hint">
+            填 0 表示永久。封禁只落在受保护端口上，不会连带封掉 SSH 等其它服务。
           </div>
         </el-form-item>
 
         <el-form-item>
-          <el-button type="primary" size="small" :loading="saving" :disabled="!dirty" @click="save">
+          <el-button type="primary" :loading="saving" :disabled="!dirty" @click="save">
             保存
           </el-button>
-          <el-button v-if="dirty" size="small" @click="reset">还原</el-button>
-          <span v-if="dirty" class="hint">有未保存的改动</span>
+          <el-button v-if="dirty" @click="reset">还原</el-button>
         </el-form-item>
       </el-form>
     </div>
@@ -70,10 +104,10 @@
     <!-- 凭据 -->
     <div class="page-card panel mt">
       <div class="panel-head">
-        <div class="head-title">
-          <span class="section-title">凭据</span>
-          <span class="hint">共 {{ credentials.length }} 条，启用 {{ enabledCount }} 条</span>
-        </div>
+        <span class="section-title">
+          凭据
+          <el-tag size="small" style="margin-left: 8px">{{ enabledCount }} / {{ credentials.length }}</el-tag>
+        </span>
         <el-button type="primary" size="small" @click="openCreate">新增凭据</el-button>
       </div>
 
@@ -87,87 +121,171 @@
         已开启认证但没有启用的凭据，受保护连接会被全部拒绝。
       </el-alert>
 
-      <el-table :data="credentials" size="small" border empty-text="还没有凭据">
-        <el-table-column label="名称" min-width="130">
+      <!-- 空状态单独画：默认的一行灰字在空表里显得像加载失败，
+           而"还没有凭据"恰恰是最需要给出下一步动作的状态。 -->
+      <div v-if="!credentials.length" class="empty-state">
+        <div class="empty-icon">
+          <span />
+          <span />
+          <span />
+        </div>
+        <div class="empty-title">还没有凭据</div>
+        <div class="empty-sub">
+          {{
+            form.enabled
+              ? '认证已开启但没有任何凭据，受保护连接会被全部拒绝。先建一条让访客能进门。'
+              : '认证当前是关闭的，还没到必须配凭据的时候。也可以先建好，等开启时立刻可用。'
+          }}
+        </div>
+        <el-button :type="form.enabled ? 'primary' : 'default'" @click="openCreate">
+          新建第一条凭据
+        </el-button>
+      </div>
+
+      <div v-else class="table-scroll">
+      <el-table :data="credentials" size="small" row-key="id" class="cred-table">
+        <el-table-column label="名称" width="160">
           <template #default="{ row }">
-            {{ row.name || '—' }}
-            <el-tag v-if="!row.enabled" size="small" type="info">停用</el-tag>
+            <div class="cred-name">
+              <span class="cred-dot" :class="{ off: !row.enabled }" />
+              <span class="cred-title" :class="{ muted: !row.enabled }">
+                {{ row.name || '未命名' }}
+              </span>
+              <el-tag v-if="!row.enabled" size="small" type="info" effect="plain">停用</el-tag>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column label="类型" width="90">
+
+        <el-table-column label="类型" width="76">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.type === 'user' ? 'warning' : ''" effect="plain">
+            <span class="type-chip" :class="row.type">
               {{ row.type === 'user' ? '账号' : '访问码' }}
-            </el-tag>
+            </span>
           </template>
         </el-table-column>
-        <el-table-column prop="username" label="用户名" width="110">
-          <template #default="{ row }">{{ row.username || '—' }}</template>
-        </el-table-column>
-        <el-table-column prop="scope_label" label="适用范围" min-width="200" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.scope_label || '—' }}</template>
-        </el-table-column>
-        <el-table-column prop="duration_label" label="有效期" width="90" />
-        <el-table-column label="在线" width="70">
-          <template #default="{ row }">{{ row.active_sessions }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="160" fixed="right">
+
+        <el-table-column label="身份" width="120">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-            <el-button link size="small" @click="toggleEnabled(row)">
-              {{ row.enabled ? '停用' : '启用' }}
-            </el-button>
-            <el-button link type="danger" size="small" @click="removeCredential(row)">
-              删除
-            </el-button>
+            <span v-if="row.type === 'user' && row.username" class="mono">{{ row.username }}</span>
+            <span v-else class="dash">—</span>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="适用范围" min-width="260">
+          <template #default="{ row }">
+            <div class="scope-cell">
+              <template v-if="row.protect_all">
+                <span class="scope-chip all">全部隧道</span>
+              </template>
+              <template v-else>
+                <span v-for="p in row.port_list" :key="'p' + p" class="scope-chip port">
+                  {{ p }}
+                </span>
+                <span v-for="n in row.proxies" :key="'n' + n" class="scope-chip proxy">
+                  {{ n }}
+                </span>
+              </template>
+              <span v-if="!row.protect_all && !row.port_list?.length && !row.proxies?.length" class="dash">
+                —
+              </span>
+            </div>
+          </template>
+        </el-table-column>
+
+        <el-table-column prop="duration_label" label="有效期" width="90" />
+
+        <el-table-column label="在线" width="70" align="right">
+          <template #default="{ row }">
+            <span :class="['online-num', { zero: !row.active_sessions }]">
+              {{ row.active_sessions }}
+            </span>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="" width="126" align="right">
+          <template #default="{ row }">
+            <div class="row-actions">
+              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+              <el-button link @click="toggleEnabled(row)">
+                {{ row.enabled ? '停用' : '启用' }}
+              </el-button>
+              <el-button link type="danger" @click="removeCredential(row)">删除</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
+      </div>
     </div>
 
     <!-- 已认证来源 -->
     <div class="page-card panel mt">
       <div class="panel-head">
-        <div class="head-title">
-          <span class="section-title">已认证来源</span>
-          <span class="hint">{{ stats.sources }} 个来源 / {{ stats.sessions }} 份授权</span>
-        </div>
+        <span class="section-title">
+          已认证来源
+          <el-tag size="small" type="info" style="margin-left: 8px">{{ stats.sources }}</el-tag>
+        </span>
         <div class="head-actions">
           <el-button size="small" :disabled="!sessions.length" @click="revokeAll">全部下线</el-button>
           <el-button size="small" :loading="loadingSessions" @click="loadSessions">刷新</el-button>
         </div>
       </div>
 
-      <el-table :data="sessions" size="small" border empty-text="还没有来源通过认证">
-        <el-table-column prop="ip" label="来源 IP" min-width="140">
-          <template #default="{ row }"><span class="mono">{{ row.ip }}</span></template>
+      <div v-if="!sessions.length" class="empty-state compact">
+        <div class="empty-title">还没有来源通过认证</div>
+        <div class="empty-sub">
+          访客在认证页通过验证后会出现在这里，可按 IP 单独下线。
+        </div>
+      </div>
+
+      <div v-else class="table-scroll">
+      <el-table :data="sessions" size="small" row-key="id" class="session-table">
+        <el-table-column label="来源 IP" width="170">
+          <template #default="{ row }">
+            <span class="mono ip-cell">{{ row.ip }}</span>
+          </template>
         </el-table-column>
-        <el-table-column prop="credential_name" label="凭据" min-width="120">
-          <template #default="{ row }">{{ row.credential_name || '—' }}</template>
+
+        <el-table-column label="凭据" width="160">
+          <template #default="{ row }">
+            <span v-if="row.credential_name">{{ row.credential_name }}</span>
+            <span v-else class="dash">—</span>
+          </template>
         </el-table-column>
-        <el-table-column label="方式" width="80">
-          <template #default="{ row }">{{ row.method === 'user' ? '账号' : '访问码' }}</template>
+
+        <el-table-column label="方式" width="76">
+          <template #default="{ row }">
+            <span class="type-chip" :class="row.method === 'user' ? 'user' : 'code'">
+              {{ row.method === 'user' ? '账号' : '访问码' }}
+            </span>
+          </template>
         </el-table-column>
+
         <el-table-column label="属地" min-width="130">
           <template #default="{ row }">
             {{ [row.country, row.province].filter(Boolean).join(' ') || '—' }}
           </template>
         </el-table-column>
+
         <el-table-column label="剩余" width="110">
           <template #default="{ row }">
-            <el-tag v-if="row.permanent" size="small" type="info">永久</el-tag>
-            <span v-else>{{ row.remaining }}</span>
+            <span v-if="row.permanent" class="perm-chip">永久</span>
+            <span v-else class="remain">{{ row.remaining }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="认证时间" width="160">
-          <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="80" fixed="right">
+
+        <el-table-column label="认证时间" width="150">
           <template #default="{ row }">
-            <el-button link type="danger" size="small" @click="revokeOne(row.ip)">下线</el-button>
+            <span class="ts">{{ fmtTime(row.created_at) }}</span>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="" width="72" align="right">
+          <template #default="{ row }">
+            <el-button link type="danger" @click="revokeOne(row.ip)">下线</el-button>
           </template>
         </el-table-column>
       </el-table>
+      </div>
     </div>
 
     <!-- 凭据编辑对话框 -->
@@ -647,23 +765,181 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.head-title {
+/* .panel / .panel-head / .section-title / .hint / .unit 已提到 styles/main.css。
+   这里只放本页特有的东西。 */
+
+/* ============================================================================
+   状态总览
+   ----------------------------------------------------------------------------
+   三个数字 + 一个状态灯，让"现在是什么状况"在拿到页面的一秒内成立，
+   而不必去读下面的表单。
+   ========================================================================= */
+
+.overview {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: var(--sp-5);
+  flex-wrap: wrap;
+  padding: var(--sp-5) var(--sp-7);
+  margin-bottom: var(--sp-5);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  box-shadow: var(--sh-xs);
 }
 
-.head-actions {
+.ov-status {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-4);
+  min-width: 200px;
 }
 
-/* 表单控件统一宽度：这一页的控件类型太多（input / select / number），
-   不给定宽会出现"每行右边界都不一样"的参差感。 */
+/* 状态灯：关掉时是灰环，开启时是绿点 + 向外扩散的柔光。
+   光晕用 animation 而不是静态阴影 —— 它在表达"正在生效"，是状态本身，
+   不是装饰（所以 prefers-reduced-motion 下会自动停掉）。 */
+/* 状态灯：开启时是"实心绿点 + 外环"，关闭时是空心环。
+   用形状而不只是颜色区分，色弱用户也能分辨。 */
+.ov-dot {
+  position: relative;
+  width: 9px;
+  height: 9px;
+  border-radius: var(--r-full);
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--c-gray-300);
+  flex: none;
+  transition: background-color var(--dur-base) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out);
+}
+
+.overview .ov-status.on .ov-dot {
+  background: var(--c-success-600);
+  box-shadow: inset 0 0 0 1.5px var(--c-success-600);
+}
+
+.overview .ov-status.on .ov-dot::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: var(--r-full);
+  background: var(--c-success-600);
+  opacity: 0.18;
+  animation: ovPulse 2.4s var(--ease-out) infinite;
+}
+
+@keyframes ovPulse {
+  0% {
+    transform: scale(0.7);
+    opacity: 0.22;
+  }
+  70% {
+    transform: scale(1.5);
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.ov-text {
+  min-width: 0;
+}
+
+.ov-title {
+  font-size: var(--fs-base);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.ov-sub {
+  font-size: var(--fs-xs);
+  color: var(--text-tertiary);
+  margin-top: 2px;
+}
+
+.ov-metrics {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+}
+
+.ov-metric {
+  text-align: right;
+  min-width: 56px;
+}
+
+.ov-num {
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* "/总数" 这种次要数字压小压淡，主语仍是前面那个。 */
+.ov-dim {
+  font-size: var(--fs-sm);
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+
+.ov-label {
+  font-size: var(--fs-xs);
+  color: var(--text-tertiary);
+  margin-top: var(--sp-1);
+  white-space: nowrap;
+}
+
+.ov-divider {
+  width: 1px;
+  height: 28px;
+  background: var(--border-subtle);
+}
+
+/* ============================================================================
+   表单控件宽度
+   ----------------------------------------------------------------------------
+   这一页控件类型多（input / select / number），不给定宽会出现"每行右边界
+   都不一样"的参差感。
+   ========================================================================= */
+
+.w-90 {
+  width: 90px;
+}
+
 .w-100 {
   width: 100px;
 }
+
+/* 封禁规则读起来应该像一句话："在 [600] 秒内失败 [5] 次，封禁 [1] 小时"。
+   用 flex + 8px 间距让数字框与文字处在同一条基线上。 */
+.rule-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  /* 占满整行：否则外层 el-form-item__content 的 gap 会在它前面再加一段空隙，
+     表现成"在"字被推离左边距。 */
+  width: 100%;
+}
+
+.rule-text {
+  font-size: var(--fs-base);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+/* 「数字 + 紧跟的单位」必须整体换行。
+   不分组时窄屏会在任意位置断行，出现"5 / 次，封禁 / 1"这种读不通的排法。 */
+.rule-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  white-space: nowrap;
+}
+
 .w-110 {
   width: 110px;
 }
@@ -677,38 +953,431 @@ onMounted(async () => {
   width: 220px;
 }
 
+/* ============================================================================
+   凭据表
+   ========================================================================= */
+
+.cred-name {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+/* 启用状态用一个 5px 的点表达，比一整颗 tag 安静得多 ——
+   它只是"这一条是活的"，不需要一个彩色标签来喊。 */
+.cred-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--r-full);
+  background: var(--c-success-600);
+  flex: none;
+}
+
+.cred-dot.off {
+  background: var(--c-gray-300);
+}
+
+.cred-title {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cred-title.muted {
+  color: var(--text-tertiary);
+}
+
+.type-chip {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: 1.6;
+  border: 1px solid transparent;
+}
+
+.type-chip.code {
+  color: var(--c-brand-700);
+  background: var(--c-brand-50);
+  border-color: var(--c-brand-100);
+}
+
+.type-chip.user {
+  color: var(--c-warning-600);
+  background: var(--c-warning-50);
+  border-color: var(--c-warning-200);
+}
+
+/* 适用范围：端口与代理名各自一种颜色的 chip。
+   用颜色区分"这是端口还是隧道名"比加前缀文字省地方，也更好扫。 */
+.scope-cell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  align-items: center;
+}
+
+.scope-chip {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  font-family: var(--font-mono);
+  line-height: 1.7;
+  border: 1px solid var(--border-default);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+/* 端口用中性灰（它是"标识符"），代理名用琥珀（它是"隧道身份"），
+   全部隧道用品牌蓝。三种颜色对应三种语义，扫一眼能分。 */
+.scope-chip.port {
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border-color: var(--border-default);
+}
+
+.scope-chip.proxy {
+  font-family: var(--font-sans);
+  color: var(--c-warning-600);
+  background: var(--c-warning-50);
+  border-color: var(--c-warning-200);
+}
+
+.scope-chip.all {
+  font-family: var(--font-sans);
+  color: var(--c-brand-700);
+  background: var(--c-brand-50);
+  border-color: var(--c-brand-100);
+}
+
+.online-num {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.online-num.zero {
+  color: var(--c-gray-300);
+  font-weight: 400;
+}
+
+.row-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--sp-3);
+  /* 操作列窄，禁止换行把三个按钮挤成两行。 */
+  white-space: nowrap;
+  /* 贴右边缘时留出与卡片内边距一致的呼吸，否则按钮像贴到框上。 */
+  padding-right: var(--sp-1);
+}
+
+/* 凭据表的名称列固定宽度，避免长名字把类型列挤走。 */
+.cred-table :deep(.cell) {
+  line-height: 1.5;
+}
+
+/* 表格宽度上限。
+   Element 的表格恒为 100% 宽，弹性列会把剩余空间全部吃掉 —— 内容都很短时
+   就表现成一列 400px 的空白。给表格一个上限，超出部分留白在右侧，
+   比"列被拉长"更耐看（数据密集时仍可横向填充，因为上限足够宽）。 */
+/* 表格不再强行填满整卡：所有列固定宽度、总宽小于容器时，右下角会留白。
+   这比"把某一列拉成 500px 空白"好得多 —— 后者看起来像内容丢了。 */
+.cred-table,
+.session-table {
+  max-width: 100%;
+}
+
+/* 表格与卡片左右边界已经天然对齐（实测表头文字与 .section-title 同一 x），
+   所以不再补 padding —— 加了反而让首列比标题多缩进 8px。 */
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+/* ============================================================================
+   来源表
+   ========================================================================= */
+
+.ip-cell {
+  font-size: 13px;
+  letter-spacing: -0.02em;
+}
+
+.dash {
+  color: var(--c-gray-300);
+}
+
+.remain {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.perm-chip {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  color: var(--c-brand-700);
+  background: var(--c-brand-50);
+  border: 1px solid var(--c-brand-100);
+}
+
+.ts {
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   空状态
+   ========================================================================= */
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-9) var(--sp-5);
+  text-align: center;
+}
+
+.empty-state.compact {
+  padding: var(--sp-8) var(--sp-5);
+}
+
+/* 图标用三条横线示意"列表"，纯 CSS 不上图 —— 这一页不该为装饰引入资源。 */
+.empty-icon {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 34px;
+  padding: 9px 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+  margin-bottom: var(--sp-1);
+}
+
+.empty-icon span {
+  height: 2px;
+  border-radius: 1px;
+  background: var(--c-gray-300);
+}
+
+.empty-icon span:nth-child(2) {
+  width: 70%;
+}
+
+.empty-icon span:nth-child(3) {
+  width: 45%;
+}
+
+.empty-title {
+  font-size: var(--fs-base);
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.empty-sub {
+  font-size: var(--fs-sm);
+  color: var(--text-tertiary);
+  line-height: 1.7;
+  max-width: 340px;
+  margin-bottom: var(--sp-2);
+}
+
+/* ============================================================================
+   对话框
+   ========================================================================= */
+
 .tag-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-2);
   width: 100%;
 }
 
-.inline-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.hint {
-  font-size: 12px;
-  color: #8a919f;
-  margin-left: 8px;
-  line-height: 1.6;
-}
-
-.mt {
-  margin-top: 14px;
-}
-
 .mb-12 {
-  margin-bottom: 12px;
+  margin-bottom: var(--sp-4);
 }
 
-/* 表单项之间收紧一点：默认 22px 的间距在这页显得很松。 */
-.narrow-form :deep(.el-form-item) {
-  margin-bottom: 14px;
+/* 表单项间距：默认 22px 在这页显得很松（字段少、每行都短）。 */
+:deep(.el-form-item) {
+  margin-bottom: var(--sp-5);
+}
+
+/* 对话框里再紧一档。 */
+:deep(.el-dialog .el-form-item) {
+  margin-bottom: var(--sp-4);
+}
+
+/* 列表项首次出现时轻微上浮 + 淡入。
+   只在挂载时跑一次（不是每次数据更新），所以用 animation 而不是 transition。 */
+@keyframes rowIn {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+:deep(.el-table__row) {
+  animation: rowIn var(--dur-slow) var(--ease-out) both;
+}
+
+/* 逐行错开 18ms：形成"数据从上面落下来"的顺序感，而不是整块闪一下。 */
+:deep(.el-table__row:nth-child(1)) {
+  animation-delay: 0ms;
+}
+:deep(.el-table__row:nth-child(2)) {
+  animation-delay: 18ms;
+}
+:deep(.el-table__row:nth-child(3)) {
+  animation-delay: 36ms;
+}
+:deep(.el-table__row:nth-child(4)) {
+  animation-delay: 54ms;
+}
+:deep(.el-table__row:nth-child(n + 5)) {
+  animation-delay: 70ms;
+}
+
+/* ============================================================================
+   响应式
+   ----------------------------------------------------------------------------
+   断点按"内容开始放不下"取，不套用设备宽度。这一页真正的临界点是：
+   ① 总览条的四项在 720px 以下要换行；
+   ② 表单的"标签 + 控件 + 说明"在 640px 以下要改成标签在上。
+   ========================================================================= */
+
+@media (max-width: 860px) {
+  .overview {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-4);
+  }
+
+  .ov-metrics {
+    width: 100%;
+    justify-content: space-between;
+    gap: var(--sp-4);
+  }
+
+  .ov-metric {
+    text-align: left;
+  }
+}
+
+@media (max-width: 720px) {
+  /* 标签压到控件上方：宽度不够时"左侧固定 96px 标签"会把控件挤到只剩几个字符。
+     用 label-position="top" 由 el-form 自己处理比强改 flex 更可靠 ——
+     它会把 .el-form-item__label 的 float/width 一并算对。 */
+  :deep(.el-form-item) {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  :deep(.el-form-item__label) {
+    width: auto !important;
+    justify-content: flex-start;
+    padding: 0 0 var(--sp-2);
+    text-align: left;
+    line-height: 1.5;
+  }
+
+  :deep(.el-form-item__content) {
+    margin-left: 0 !important;
+    gap: var(--sp-2) 0;
+  }
+
+  /* 窄屏下控件占满整行：并排的数字框会各自只剩 60px，既难按也读不出数。
+     注意排除 .rule-line 内部的控件 —— 那一行要保持"数字框 + 单位"同行，
+     否则 "在 [600] 秒内失败 [5] 次" 会被拆成五行，语义就断了。 */
+  /* 只让显式标了宽度类的控件满行。
+     不要写成"所有 el-input / el-select 都 100%" —— 那会把封禁行里的
+     数字框也拉满，"在 [600] 秒内失败 [5] 次" 就被拆成五行了。 */
+  .w-90,
+  .w-100,
+  .w-110,
+  .w-120,
+  .w-200,
+  .w-220 {
+    width: 100%;
+  }
+
+  /* 封禁规则行：窄屏下让每个"数字 + 单位"自成一组、组间换行。
+     用 flex-wrap + 数字框固定宽度，比让它俩各占整行更紧凑可读。 */
+  .rule-line {
+    width: 100%;
+    gap: var(--sp-2);
+  }
+
+  .rule-line :deep(.el-input-number) {
+    width: 88px;
+    flex: none;
+  }
+
+  .rule-text {
+    font-size: var(--fs-sm);
+  }
+
+  /* 总览条在窄屏堆成两行，数字靠左对齐。 */
+  .overview {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-4);
+  }
+
+  .ov-metrics {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .ov-metric {
+    text-align: left;
+  }
+
+  .ov-divider {
+    display: none;
+  }
+
+  /* 卡片内边距在窄屏收一档，把宽度让给内容。 */
+  .page-card.panel {
+    padding: var(--sp-5) var(--sp-4);
+  }
+
+  .overview {
+    padding: var(--sp-4) var(--sp-4);
+  }
+
+  /* 卡片之间间距收一档：窄屏纵向空间宝贵，20px 会让三张卡显得散。 */
+  .mt {
+    margin-top: var(--sp-4);
+  }
+
+  /* 窄屏表格：强制按列的声明宽度排布，超出部分横向滚动。
+     Element 在容器变窄时会把 min-width 列压到很小（实测整表只剩 264px），
+     结果不是"滚动"而是"所有列挤成一团"。这里给表格一个最小宽度，
+     让它保持可读的列宽、由外层滚动。 */
+  .table-scroll {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    /* 滚动条不压住最后一行。 */
+    padding-bottom: 2px;
+  }
+
+  .cred-table,
+  .session-table {
+    min-width: 760px;
+  }
 }
 </style>

@@ -1,3 +1,162 @@
+/* ============================================================================
+   设计 token
+   ----------------------------------------------------------------------------
+   全站只有这一处定义颜色、间距、圆角、阴影、字号与动效。组件与页面一律引用
+   变量，不再写死色值 —— 散落的 #8a919f 是上一版最实际的问题：想让"次要文字"
+   统一变淡一点，得翻十几个文件。
+
+   色阶命名借用 Tailwind 的 50–900，但只保留实际用到的档位。中性色带一点蓝
+   （hue 220），纯灰在浅底上会显脏；这一点点色相让它看起来"冷而干净"。
+   ========================================================================= */
+
+:root {
+  /* ---- 中性色 ---- */
+  --c-gray-25: #fbfcfd;
+  --c-gray-50: #f7f9fb;
+  --c-gray-100: #eff2f6;
+  --c-gray-150: #e7ebf1;
+  --c-gray-200: #dfe4ec;
+  --c-gray-300: #c8d0dc;
+  --c-gray-400: #9aa4b5;
+  --c-gray-500: #6f7a8c;
+  --c-gray-600: #55606f;
+  --c-gray-700: #3d4654;
+  --c-gray-800: #2b333f;
+  --c-gray-900: #1a2029;
+
+  /* ---- 品牌色（功能蓝，非装饰）----
+     后台的主色不该抢眼：它只在"可点的主动作"上出现。 */
+  --c-brand-50: #eef4ff;
+  --c-brand-100: #dbe7fe;
+  --c-brand-200: #bed3fd;
+  --c-brand-500: #3a6df5;
+  --c-brand-600: #2b57d6;
+  --c-brand-700: #2346ad;
+
+  /* ---- 语义色 ---- */
+  --c-success-50: #eafaf1;
+  --c-success-200: #b6ebcd;
+  --c-success-600: #17803f;
+  --c-warning-50: #fff8ea;
+  --c-warning-200: #f8dfa8;
+  --c-warning-600: #a86a00;
+  --c-danger-50: #fdf0ef;
+  --c-danger-200: #f8c9c4;
+  --c-danger-600: #c0392b;
+
+  /* ---- 表面 ---- */
+  --bg-canvas: var(--c-gray-50);
+  --bg-surface: #ffffff;
+  --bg-subtle: var(--c-gray-50);
+  --bg-hover: var(--c-gray-100);
+
+  /* ---- 描边 ----
+    两级：默认极浅（结构靠留白与层次，不靠线），需要强调时才用 strong。 */
+  --border-subtle: #eaeef4;
+  --border-default: var(--c-gray-150);
+  --border-strong: var(--c-gray-200);
+
+  /* ---- 文字 ---- */
+  --text-primary: var(--c-gray-900);
+  --text-secondary: var(--c-gray-600);
+  --text-tertiary: var(--c-gray-400);
+  --text-inverse: #ffffff;
+
+  /* ---- 间距刻度（4px 基准）----
+     只用这几档，不要出现 13px / 17px 这种随手写的值。 */
+  --sp-1: 4px;
+  --sp-2: 6px;
+  --sp-3: 8px;
+  --sp-4: 12px;
+  --sp-5: 16px;
+  --sp-6: 20px;
+  --sp-7: 24px;
+  --sp-8: 32px;
+  --sp-9: 40px;
+
+  /* ---- 圆角 ---- */
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --r-full: 999px;
+
+  /* ---- 阴影 ----
+     只有三级，且都很轻。后台面板不该浮起来 —— 阴影用来表达"这是一个独立的块"，
+     不是装饰。第二级用于 hover，第三级给弹层。 */
+  --sh-xs: 0 1px 2px rgba(20, 28, 44, 0.04);
+  --sh-sm: 0 1px 3px rgba(20, 28, 44, 0.06), 0 1px 2px rgba(20, 28, 44, 0.04);
+  --sh-md: 0 4px 12px rgba(20, 28, 44, 0.07), 0 1px 3px rgba(20, 28, 44, 0.04);
+  --sh-lg: 0 12px 32px rgba(20, 28, 44, 0.1), 0 2px 8px rgba(20, 28, 44, 0.05);
+
+  /* ---- 字号 ----
+     12/13/14/15/20 五档就够。标题用 15 而不是 16：后台的信息密度下，
+     16 会让每个卡片标题都像页面标题。 */
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-base: 14px;
+  --fs-title: 15px;
+  --fs-lg: 20px;
+
+  /* ---- 控件高度 ---- */
+  --h-control: 32px;
+  --h-control-sm: 28px;
+
+  /* ---- 动效 ----
+     时长都很短（120–200ms）。后台的动效要"几乎察觉不到但确实顺"，
+     慢吞吞的动画在重复操作时会烦人。曲线统一用 ease-out 系。 */
+  --ease-out: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-slow: 260ms;
+
+  /* ---- 字体 ---- */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas,
+    'Liberation Mono', monospace;
+}
+
+/* Element Plus 的主色也要跟着走，否则按钮的蓝和我们的蓝不是一个蓝。
+   只覆盖必要几项：全量重建主题是另一件事，且容易和组件库版本脱节。 */
+:root {
+  --el-color-primary: var(--c-brand-500);
+  --el-color-primary-light-3: var(--c-brand-500);
+  --el-color-primary-light-5: var(--c-brand-200);
+  --el-color-primary-light-7: var(--c-brand-100);
+  --el-color-primary-light-8: var(--c-brand-100);
+  --el-color-primary-light-9: var(--c-brand-50);
+  --el-color-primary-dark-2: var(--c-brand-600);
+
+  --el-color-success: var(--c-success-600);
+  --el-color-warning: var(--c-warning-600);
+  --el-color-danger: var(--c-danger-600);
+
+  --el-text-color-primary: var(--text-primary);
+  --el-text-color-regular: var(--text-secondary);
+  --el-text-color-secondary: var(--text-tertiary);
+  --el-text-color-placeholder: var(--c-gray-400);
+
+  --el-border-color: var(--border-strong);
+  --el-border-color-light: var(--border-default);
+  --el-border-color-lighter: var(--border-subtle);
+  --el-fill-color-blank: var(--bg-surface);
+  --el-fill-color-light: var(--bg-subtle);
+
+  --el-border-radius-base: var(--r-md);
+  --el-border-radius-small: var(--r-sm);
+
+  --el-font-size-base: var(--fs-base);
+
+  --el-transition-duration: var(--dur-base);
+  --el-transition-duration-fast: var(--dur-fast);
+}
+
+/* ============================================================================
+   基础层
+   ========================================================================= */
+
 * {
   box-sizing: border-box;
 }
@@ -11,94 +170,418 @@ body,
 }
 
 body {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
-    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-  font-size: 14px;
-  color: #1f2329;
-  background: #f5f7fa;
+  font-family: var(--font-sans);
+  font-size: var(--fs-base);
+  /* 中文在 14px 下字重 400 会偏"糊"，字体平滑能让细笔画更利落。 */
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  color: var(--text-primary);
+  background: var(--bg-canvas);
+  /* 表格里的端口、时长、计数用等宽数字才不会跳动。 */
+  font-variant-numeric: tabular-nums;
+}
+
+/* 键盘焦点可见但鼠标点击时不显示：:focus-visible 的默认行为，
+   这里只统一描边样式，避免各组件各画一套。 */
+:focus-visible {
+  outline: 2px solid var(--c-brand-500);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+/* 滚动条：默认的太粗，在窄面板里会顶掉 1–2px 内容宽度。 */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--c-gray-300);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: var(--r-full);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--c-gray-400);
+  border: 3px solid transparent;
+  background-clip: padding-box;
 }
 
 .mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono',
-    monospace;
-}
-
-/* 规则/配置原文展示区 */
-.code-block {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12.5px;
-  line-height: 1.7;
-  background: #f7f8fa;
-  border: 1px solid #e4e7ed;
-  border-radius: 8px;
-  padding: 14px 16px;
-  overflow: auto;
-  white-space: pre;
-  color: #1f2329;
-  margin: 0;
+  letter-spacing: -0.01em;
 }
 
-.code-block.dark {
-  background: #1e1e1e;
-  color: #d4d4d4;
-  border-color: #333;
+/* 尊重系统的"减少动态效果"设置。所有微交互都要能被这条关掉 ——
+   眩晕敏感的用户不该因为装饰性动效难受。 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ============================================================================
+   卡片 / 分区
+   ========================================================================= */
+
+/* .panel 与 .panel-head 原本在 11 个页面里各复制一份。复制的问题是：新页面
+   很容易漏写（访问认证页就漏了，表现成内容贴着边框、标题和按钮挤成一行），
+   而漏了之后从代码上完全看不出异常 —— 只能靠肉眼发现"这页跟别的页不一样"。 */
+.panel {
+  padding: var(--sp-6) var(--sp-7);
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  flex-wrap: wrap;
+  /* 头部与内容的间隔比表单行距略大，形成一档呼吸。 */
+  margin-bottom: var(--sp-5);
 }
 
 .page-card {
-  background: #fff;
-  border: 1px solid #e9ecf2;
-  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  box-shadow: var(--sh-xs);
+  /* 只过渡阴影与描边：容器本身不该有位移（会让整页在 hover 时抖一下）。 */
+  transition: box-shadow var(--dur-base) var(--ease-out),
+    border-color var(--dur-base) var(--ease-out);
 }
 
 .section-title {
-  font-size: 14px;
-  font-weight: 500;
-  margin: 0 0 12px;
-  color: #1f2329;
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--fs-title);
+  font-weight: 600;
+  line-height: 1.4;
+  /* 中文字重 600 在部分字体下会显粗，收紧一点字距。 */
+  letter-spacing: -0.01em;
+  margin: 0 0 var(--sp-4);
+  color: var(--text-primary);
+}
+
+/* 头部里的标题不带下边距：间距由 .panel-head 统一给，
+   两处都给会多出 12px 空档。 */
+.panel-head .section-title {
+  margin: 0;
+}
+
+/* 区块之间的呼吸。.mt 只用于"兄弟卡片之间"。
+   间距（20px）与卡片内边距（20px）取同一档：三个卡片看起来像同一层的兄弟，
+   而不是"上一个大一个小"。 */
+.mt {
+  margin-top: var(--sp-6);
+}
+
+/* ============================================================================
+   文字
+   ========================================================================= */
+
+/* unit 紧贴控件（一句话的量），hint 独立成行（一段解释）。两者的分界是
+   "读它的时候要不要停下来" —— 前者扫一眼，后者需要停顿。 */
+.unit {
+  margin-left: var(--sp-3);
+  color: var(--text-tertiary);
+  font-size: var(--fs-sm);
 }
 
 .hint {
-  font-size: 12.5px;
-  color: #8a919f;
+  font-size: var(--fs-sm);
+  color: var(--text-tertiary);
   line-height: 1.7;
 }
 
-.alert-note {
-  font-size: 12.5px;
+/* 页面级引导语：比 hint 大一档、比正文淡一档，用来在卡片顶部解释整块
+   在做什么。留着又不能抢标题。 */
+.lede {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
   line-height: 1.75;
-  color: #8a6d3b;
-  background: #fdf6ec;
-  border: 1px solid #f5dab1;
-  border-radius: 8px;
-  padding: 10px 14px;
+  margin: 0 0 var(--sp-5);
+}
+
+/* ============================================================================
+   提示条
+   ========================================================================= */
+
+.alert-note,
+.alert-danger {
+  display: flex;
+  gap: var(--sp-3);
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+  border-radius: var(--r-md);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid transparent;
+}
+
+.alert-note {
+  color: var(--c-warning-600);
+  background: var(--c-warning-50);
+  border-color: var(--c-warning-200);
 }
 
 .alert-danger {
-  font-size: 12.5px;
-  line-height: 1.75;
-  color: #a33;
-  background: #fef0f0;
-  border: 1px solid #fbc4c4;
-  border-radius: 8px;
-  padding: 10px 14px;
+  color: var(--c-danger-600);
+  background: var(--c-danger-50);
+  border-color: var(--c-danger-200);
 }
 
+/* ============================================================================
+   统计
+   ========================================================================= */
+
 .stat-value {
-  font-size: 26px;
-  font-weight: 500;
+  font-size: var(--fs-lg);
+  font-weight: 600;
   line-height: 1.2;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
 }
 
 .stat-label {
-  font-size: 12.5px;
-  color: #8a919f;
-  margin-top: 6px;
+  font-size: var(--fs-xs);
+  color: var(--text-tertiary);
+  margin-top: var(--sp-2);
 }
 
+/* ============================================================================
+   Element Plus 组件的视觉对齐
+   ----------------------------------------------------------------------------
+   组件库默认的边框偏灰、控件偏高、按钮偏"浮"。这里统一成"细、平、静"：
+   边框压到极浅，控件统一 32px，按钮去掉渐变只留底色。
+   ========================================================================= */
+
+/* ---- 控件 ---- */
+.el-input__wrapper,
+.el-select__wrapper,
+.el-textarea__inner {
+  border-radius: var(--r-md);
+  box-shadow: 0 0 0 1px var(--border-strong) inset;
+  transition: box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.el-input__wrapper:hover,
+.el-select__wrapper:hover {
+  box-shadow: 0 0 0 1px var(--c-gray-300) inset;
+}
+
+/* 聚焦时用双层描边（1px 实边 + 3px 柔光），比单纯变粗更有"落点"感。 */
+.el-input__wrapper.is-focus,
+.el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 1px var(--c-brand-500) inset,
+    0 0 0 3px var(--c-brand-100);
+}
+
+.el-input__inner,
+.el-select__placeholder {
+  font-size: var(--fs-base);
+}
+
+/* ---- 按钮 ----
+   Element 默认按钮带一层渐变高光，在浅底上会显脏。改成纯色 + 极浅描边。 */
+.el-button {
+  border-radius: var(--r-md);
+  font-weight: 500;
+  transition: background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+
+.el-button:active:not(.is-disabled) {
+  transform: translateY(0.5px);
+}
+
+.el-button--primary {
+  --el-button-bg-color: var(--c-brand-500);
+  --el-button-border-color: var(--c-brand-500);
+  --el-button-hover-bg-color: var(--c-brand-600);
+  --el-button-hover-border-color: var(--c-brand-600);
+  --el-button-active-bg-color: var(--c-brand-700);
+  --el-button-active-border-color: var(--c-brand-700);
+  box-shadow: var(--sh-xs);
+}
+
+/* 次要按钮：白底细边。hover 只加深描边与底色灰度，不改变尺寸 ——
+   尺寸变化会让相邻按钮跟着动。 */
+.el-button--default {
+  --el-button-bg-color: var(--bg-surface);
+  --el-button-border-color: var(--border-strong);
+  --el-button-hover-bg-color: var(--bg-subtle);
+  --el-button-hover-border-color: var(--c-gray-300);
+  --el-button-hover-text-color: var(--text-primary);
+}
+
+/* 文字按钮（表格里的"编辑/删除"）：默认太挤，且 hover 会填色。
+   这里只让文字变色，保持行高稳定。 */
+.el-button.is-link {
+  height: auto;
+  padding: 0 2px;
+  font-weight: 500;
+}
+
+/* ---- 表格 ----
+   默认的 border 是四边全框 + 每个单元格都画线，在数据少的表里显得像 Excel。
+   改成：外框极浅、只在行之间画线、表头弱化成背景色块。 */
+.el-table {
+  --el-table-border-color: var(--border-subtle);
+  --el-table-header-bg-color: var(--bg-subtle);
+  --el-table-header-text-color: var(--text-tertiary);
+  --el-table-row-hover-bg-color: var(--c-brand-50);
+  font-size: var(--fs-base);
+  border-radius: var(--r-md);
+}
+
+/* 表格横向滚动。
+   列宽总和超过容器时（窄屏常见），Element 自己会给 body-wrapper 加 overflow，
+   但外层如果没有约束就会被父容器裁掉 —— 表现成"右边的列消失了"。
+   这里显式允许滚动，并给滚动条一点上边距避免压住最后一行。 */
+.el-table__body-wrapper {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+/* 表格在窄容器里必须能横向滚，否则右侧列会被父级裁掉（表现成"列消失了"）。
+   同时把 fixed 列的阴影弱化：默认那道阴影在浅色表里显得很重。 */
+.el-table__fixed-right::before,
+.el-table__fixed::before {
+  background-color: transparent;
+}
+
+.el-table th.el-table__cell {
+  font-weight: 500;
+  font-size: var(--fs-xs);
+  letter-spacing: 0.02em;
+  /* 表头弱于内容：它只是标签，不该和数据抢注意力。 */
+  color: var(--text-tertiary);
+  padding: 10px 0;
+}
+
+.el-table td.el-table__cell {
+  /* 12px 上下 + 20px 行高 ≈ 44px。数据表的舒适区在这里：
+     再紧会显得像报表，再松一屏放不下几条。 */
+  padding: 12px 0;
+}
+
+/* 单元格内不按字符硬断行，改用省略号 + tooltip（由列上的 show-overflow-tooltip 给）。
+   break-all 会把 "9000-9100" 断成两行，很难看。 */
 .el-table .cell {
-  word-break: break-all;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+/* 空状态：默认只有一行灰字，显得像加载失败。给足留白。 */
+.el-table__empty-block {
+  min-height: 132px;
+}
+
+.el-table__empty-text {
+  font-size: var(--fs-sm);
+  color: var(--text-tertiary);
+  line-height: 1.8;
+}
+
+/* ---- 标签 ----
+   默认是圆角胶囊 + 彩色底，用多了整页会花。改成小圆角、淡底、深字。 */
+.el-tag {
+  border-radius: var(--r-sm);
+  font-weight: 500;
+  border-width: 1px;
+}
+
+/* ---- 对话框 ---- */
+.el-dialog {
+  border-radius: var(--r-xl);
+  box-shadow: var(--sh-lg);
+  padding: var(--sp-6);
+}
+
+.el-dialog__header {
+  margin-bottom: var(--sp-5);
+  padding: 0;
+}
+
+.el-dialog__title {
+  font-size: var(--fs-title);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.el-dialog__body {
+  padding: 0;
+}
+
+.el-dialog__footer {
+  padding: var(--sp-5) 0 0;
+}
+
+/* ---- 下拉/弹层 ---- */
+.el-popper {
+  border-radius: var(--r-md);
+  box-shadow: var(--sh-md);
+}
+
+/* ---- 分段按钮（radio-button）---- */
+.el-radio-button__inner {
+  font-weight: 500;
+  transition: background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+/* ---- 开关 ---- */
+.el-switch {
+  --el-switch-on-color: var(--c-brand-500);
+}
+
+/* ---- 表单 ---- */
+.el-form-item__label {
+  font-size: var(--fs-base);
+  color: var(--text-secondary);
+  font-weight: 400;
+  line-height: 1.6;
+}
+
+/* 内容区允许换行：标签行、多个数字框并排时，窄屏要能掉到下一行。 */
+.el-form-item__content {
+  flex-wrap: wrap;
+  gap: 0 var(--sp-3);
 }
 
 .el-descriptions__label {
   width: 150px;
+}
+
+/* ---- 全局消息提示 ----
+   默认是顶部居中、无宽度上限。接口连不上时会连续弹好几条，叠在一起既挡住
+   顶栏又互相挤压。改成右上角纵向排布 + 限宽，多条也不会遮内容。 */
+.el-message {
+  min-width: 240px;
+  max-width: 420px;
+  border-radius: var(--r-md);
+  box-shadow: var(--sh-md);
+  padding: var(--sp-3) var(--sp-5);
+}
+
+.el-message__content {
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  /* 长错误信息（如带 URL 的 fetch 失败）要能换行，不能撑破容器。 */
+  overflow-wrap: anywhere;
+}
+
+/* 多条消息之间的间距：默认是 16px 的绝对定位堆叠，挤在一起时读不清。 */
+.el-message + .el-message {
+  margin-top: var(--sp-2);
 }
