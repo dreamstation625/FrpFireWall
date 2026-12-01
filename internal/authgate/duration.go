@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dreamstation625/FrpFireWall/internal/config"
 	"github.com/dreamstation625/FrpFireWall/internal/model"
+	"github.com/dreamstation625/FrpFireWall/internal/portrange"
 )
 
 // Preset 是一个有效期档位：小时数 + 给人看的文案。
@@ -69,19 +69,60 @@ func RemainingLabel(s *model.AccessSession, now time.Time) string {
 // 放在 authgate 而不是各处前端拼：这句话必须与判定逻辑一致（ProtectAll 优先、
 // 端口与代理名是并集），各写一份必然分叉 —— 界面上说"只保护 8080"、
 // 实际全都要求认证，这种不一致只会让人以为认证坏了。
-func ScopeLabel(cfg config.AccessConfig) string {
-	if cfg.ProtectAll {
+func ScopeLabel(c *model.AccessCredential) string {
+	if c == nil {
+		return ""
+	}
+	if c.ProtectAll {
 		return "全部隧道"
 	}
 	parts := make([]string, 0, 2)
-	if len(cfg.Ports) > 0 {
-		parts = append(parts, "端口 "+cfg.Ports.String())
+	if len(c.Ports) > 0 {
+		parts = append(parts, "端口 "+string(c.Ports))
 	}
-	if len(cfg.Proxies) > 0 {
-		parts = append(parts, "代理 "+strings.Join(cfg.Proxies, " / "))
+	if len(c.Proxies) > 0 {
+		parts = append(parts, "代理 "+strings.Join(c.Proxies, " / "))
 	}
 	if len(parts) == 0 {
 		return ""
+	}
+	return strings.Join(parts, "、")
+}
+
+// ScopeLabelAll 把**所有启用凭据**的范围合并成一句话，用于认证页的
+// "登录后能访问到什么"提示。合并而不是逐条列出：访客不关心有几种凭据，
+// 只关心自己进去之后能摸到哪。
+func ScopeLabelAll(creds []model.AccessCredential) string {
+	all := false
+	var ports portrange.Set
+	proxies := make([]string, 0, 4)
+	seen := make(map[string]struct{}, 4)
+	for _, c := range creds {
+		if !c.Enabled {
+			continue
+		}
+		if c.ProtectAll {
+			all = true
+			break
+		}
+		ports = ports.Merge(c.Ports.Set())
+		for _, p := range c.Proxies {
+			if _, ok := seen[p]; ok {
+				continue
+			}
+			seen[p] = struct{}{}
+			proxies = append(proxies, p)
+		}
+	}
+	if all {
+		return "全部隧道"
+	}
+	parts := make([]string, 0, 2)
+	if len(ports) > 0 {
+		parts = append(parts, "端口 "+ports.String())
+	}
+	if len(proxies) > 0 {
+		parts = append(parts, "代理 "+strings.Join(proxies, " / "))
 	}
 	return strings.Join(parts, "、")
 }

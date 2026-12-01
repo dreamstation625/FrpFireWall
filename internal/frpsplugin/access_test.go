@@ -9,6 +9,7 @@ import (
 	"github.com/dreamstation625/FrpFireWall/internal/authgate"
 	"github.com/dreamstation625/FrpFireWall/internal/config"
 	"github.com/dreamstation625/FrpFireWall/internal/guard"
+	"github.com/dreamstation625/FrpFireWall/internal/model"
 	"github.com/dreamstation625/FrpFireWall/internal/portrange"
 	"github.com/dreamstation625/FrpFireWall/internal/store"
 )
@@ -20,9 +21,11 @@ func accessServer(t *testing.T) (*Server, *store.Store, *authgate.Gate) {
 	return accessServerWith(t, nil, false)
 }
 
-// accessServerWith 让用例自定义认证配置。mutate 在默认配置上改，
-// protectAll 是「全部隧道」开关（默认关）。
-func accessServerWith(t *testing.T, mutate func(*config.AccessConfig), protectAll bool) (*Server, *store.Store, *authgate.Gate) {
+// accessServerWith 让用例自定义**凭据的适用范围**。
+//
+// mutate 作用在凭据上（不再是全局配置）：范围与有效期都属于单条凭据，
+// 全局只剩开关与失败策略。
+func accessServerWith(t *testing.T, mutate func(*model.AccessCredential), protectAll bool) (*Server, *store.Store, *authgate.Gate) {
 	t.Helper()
 	st, err := store.Open(t.TempDir())
 	if err != nil {
@@ -58,20 +61,26 @@ func accessServerWith(t *testing.T, mutate func(*config.AccessConfig), protectAl
 	}
 	acfg := config.AccessConfig{
 		Enabled:           true,
-		Mode:              config.AccessModeCode,
-		CodeHash:          h,
-		Ports:             portrange.Ports(8080),
-		DurationHours:     24,
 		FailWindowSeconds: 600,
 		FailThreshold:     3,
 		BanHours:          1,
 		PortalListen:      "0.0.0.0:7931",
 	}
-	acfg.ProtectAll = protectAll
+	cred := &model.AccessCredential{
+		Name: "web", Type: model.CredCode, SecretHash: h,
+		Ports:         portrange.SetType("8080"),
+		DurationHours: 24, Enabled: true, ProtectAll: protectAll,
+	}
 	if mutate != nil {
-		mutate(&acfg)
+		mutate(cred)
+	}
+	if err := st.SaveAccessCredential(cred); err != nil {
+		t.Fatal(err)
 	}
 	gate := authgate.New(st, acfg, mgr, log)
+	if err := gate.Load(); err != nil {
+		t.Fatalf("加载凭据失败: %v", err)
+	}
 
 	s := New("127.0.0.1:9100", "/frps/handler", mgr, log, func() bool { return false }).WithGate(gate)
 	return s, st, gate
@@ -94,7 +103,7 @@ func TestPluginRejectsUnauthenticatedConnOnProtectedPort(t *testing.T) {
 	}
 
 	// 认证之后再连同一个端口就应该放行。
-	if res := gate.Authenticate(netip.MustParseAddr("203.0.113.7"), "secret", "", ""); !res.Allow {
+	if res := gate.Authenticate(netip.MustParseAddr("203.0.113.7"), authgate.MethodCode, "secret", "", ""); !res.Allow {
 		t.Fatalf("认证应通过：%s", res.Reason)
 	}
 	if r := pluginCall(t, s, opNewUserConn, portUserConn("web-a", "s1", "203.0.113.7:40001")); r.Reject {
@@ -184,8 +193,8 @@ func indexOf(s, sub string) int {
 // 随机端口（remotePort = 0）的隧道在 NewProxy 时学不到端口，端口维度永远是 0。
 // 这类隧道只能靠代理名覆盖 —— 这正是把代理名加进来的原因。
 func TestPluginProtectsRandomPortProxyByName(t *testing.T) {
-	s, _, gate := accessServerWith(t, func(c *config.AccessConfig) {
-		c.Ports = nil
+	s, _, gate := accessServerWith(t, func(c *model.AccessCredential) {
+		c.Ports = ""
 		c.Proxies = []string{"web"}
 	}, false)
 
@@ -206,7 +215,7 @@ func TestPluginProtectsRandomPortProxyByName(t *testing.T) {
 	}
 
 	// 认证之后放行。
-	if res := gate.Authenticate(netip.MustParseAddr("203.0.113.20"), "secret", "", ""); !res.Allow {
+	if res := gate.Authenticate(netip.MustParseAddr("203.0.113.20"), authgate.MethodCode, "secret", "", ""); !res.Allow {
 		t.Fatalf("认证应通过：%s", res.Reason)
 	}
 	if r := pluginCall(t, s, opNewUserConn, portUserConn("web", "rnd", "203.0.113.20:40001")); r.Reject {
@@ -235,8 +244,8 @@ func TestPluginProtectAllBlocksEverything(t *testing.T) {
 
 func TestPluginPortAndProxyUnion(t *testing.T) {
 	// 端口与代理名同时配：命中任一即要求认证。
-	s, _, _ := accessServerWith(t, func(c *config.AccessConfig) {
-		c.Ports = portrange.Ports(8080)
+	s, _, _ := accessServerWith(t, func(c *model.AccessCredential) {
+		c.Ports = portrange.SetType("8080")
 		c.Proxies = []string{"db"}
 	}, false)
 

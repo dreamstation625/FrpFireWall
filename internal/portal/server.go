@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/dreamstation625/FrpFireWall/internal/authgate"
+	"github.com/dreamstation625/FrpFireWall/internal/model"
 )
 
 // loginRate 是认证接口的限速参数。
@@ -110,13 +111,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "frpfirewall-portal"})
 }
 
-// InfoView 是认证页初始渲染需要的信息。**不含任何凭据**。
+// InfoView 是认证页初始渲染需要的信息。**不含任何凭据内容**。
 type InfoView struct {
 	Enabled bool `json:"enabled"`
-	// Mode 决定页面上渲染"访问码"还是"用户名 + 密码"两组输入。
-	Mode string `json:"mode"`
-	// DurationLabel 是当前配置的有效期档位文案（由用户决定，不可自选）。
-	DurationLabel string `json:"duration_label"`
+	// HasCode / HasUser 决定页面上出现哪几个 Tab。
+	//
+	// 只给出"有没有这类凭据"这个布尔，不给条数与名称：访客不需要知道
+	// 后台配了几把钥匙，那种信息只会让人去猜"另一把是什么"。
+	HasCode bool `json:"has_code"`
+	HasUser bool `json:"has_user"`
 	// Scope 是「认证之后能访问到什么」的一句话说明（全部隧道 / 端口 + 代理名）。
 	// 由后端渲染而不是前端拼：这句话要与判定逻辑完全一致，各写一份必然分叉。
 	Scope string `json:"scope"`
@@ -132,11 +135,24 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.gate.Config()
+	creds := s.gate.Credentials()
+	var hasCode, hasUser bool
+	for _, c := range creds {
+		if !c.Enabled {
+			continue
+		}
+		switch c.Type {
+		case model.CredCode:
+			hasCode = true
+		case model.CredUser:
+			hasUser = true
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": InfoView{
 		Enabled:       cfg.Enabled,
-		Mode:          cfg.Mode,
-		DurationLabel: authgate.DurationLabel(cfg.DurationHours),
-		Scope:         authgate.ScopeLabel(cfg),
+		HasCode:       hasCode,
+		HasUser:       hasUser,
+		Scope:         authgate.ScopeLabelAll(creds),
 		FailThreshold: cfg.FailThreshold,
 		Hostname:      hostname(),
 	}})
@@ -149,22 +165,44 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"authenticated": false}})
 		return
 	}
-	sess, ok := s.gate.Session(addr.String())
-	if !ok || !sess.Active(time.Now()) {
+	now := time.Now()
+	rows := s.gate.SessionForIP(addr.String())
+	active := make([]model.AccessSession, 0, len(rows))
+	for _, r := range rows {
+		if r.Active(now) {
+			active = append(active, r)
+		}
+	}
+	if len(active) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{
 			"authenticated": false,
 			"ip":            addr.String(),
 		}})
 		return
 	}
+	// 同一 IP 可能握着多份授权（不同凭据各一份），全部列出来 ——
+	// 只报其中一条会让访客以为"我只有这点权限"。
+	items := make([]map[string]any, 0, len(active))
+	for i := range active {
+		sess := &active[i]
+		items = append(items, map[string]any{
+			"method":     sess.Method,
+			"user":       sess.User,
+			"permanent":  sess.Permanent(),
+			"expires_at": sess.ExpiresAt,
+			"remaining":  authgate.RemainingLabel(sess, now),
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{
 		"authenticated": true,
 		"ip":            addr.String(),
-		"method":        sess.Method,
-		"user":          sess.User,
-		"permanent":     sess.Permanent(),
-		"expires_at":    sess.ExpiresAt,
-		"remaining":     authgate.RemainingLabel(sess, time.Now()),
+		"items":         items,
+		// 兼容旧字段：取到期最晚的那条。
+		"method":     active[0].Method,
+		"user":       active[0].User,
+		"permanent":  active[0].Permanent(),
+		"expires_at": active[0].ExpiresAt,
+		"remaining":  authgate.RemainingLabel(&active[0], now),
 	}})
 }
 
@@ -187,9 +225,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var in struct {
-		Code string `json:"code"`
-		User string `json:"user"`
-		Pass string `json:"pass"`
+		// Method 是认证方式：code（访问码）| user（用户名 + 密码）。
+		// 认证页分两个 Tab，各自只发自己的字段；由页面明确指定，而不是
+		// 让服务端从"哪个字段非空"去猜 —— 猜错的代价是失败原因没法解释。
+		Method string `json:"method"`
+		Code   string `json:"code"`
+		User   string `json:"user"`
+		Pass   string `json:"pass"`
 	}
 	// 限制请求体大小：这个接口不需要大 body，一点点就够。
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
@@ -198,7 +240,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res := s.gate.Authenticate(addr, in.Code, in.User, in.Pass)
+	res := s.gate.Authenticate(addr, in.Method, in.Code, in.User, in.Pass)
 	if !res.Allow {
 		status := http.StatusUnauthorized
 		if res.Banned {
@@ -213,6 +255,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		"permanent":  res.Session.Permanent(),
 		"expires_at": res.Session.ExpiresAt,
 		"remaining":  authgate.RemainingLabel(res.Session, time.Now()),
+		// scope 让访客立刻知道"这次能进哪些"，不必去猜。
+		"scope": authgate.ScopeLabel(res.Credential),
 	}})
 }
 

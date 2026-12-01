@@ -41,17 +41,24 @@ const (
 	// 时顺手把哈希写成空串、把认证清掉。
 	KeyAccessEnabled      = "cfg.access.enabled"
 	KeyAccessPortalListen = "cfg.access.portal_listen"
-	KeyAccessMode         = "cfg.access.mode"
-	KeyAccessProtectAll   = "cfg.access.protect_all"
-	KeyAccessPorts        = "cfg.access.ports"
-	KeyAccessProxies      = "cfg.access.proxies"
-	KeyAccessDuration     = "cfg.access.duration_hours"
 	KeyAccessFailWindow   = "cfg.access.fail_window_seconds"
 	KeyAccessFailThresh   = "cfg.access.fail_threshold"
 	KeyAccessBanHours     = "cfg.access.ban_hours"
-	KeyAccessUser         = "cfg.access.user"
-	KeyAccessCodeHash     = "access_code_hash"
-	KeyAccessUserHash     = "access_user_hash"
+
+	// 下面这些是**旧版单凭据模型**留下的键，只用于一次性迁移到
+	// AccessCredential 表（见 store.MigrateLegacyAccessCredential）。
+	// 新代码不再读写它们；迁移完成后可以把这几行删掉。
+	//
+	// 保留键名而不是直接删，是因为升级上来的库里有值 —— 不读就等于
+	// 把管理员配好的访问码丢了，门户会变成"没有可用凭据"。
+	KeyAccessMode       = "cfg.access.mode"
+	KeyAccessProtectAll = "cfg.access.protect_all"
+	KeyAccessPorts      = "cfg.access.ports"
+	KeyAccessProxies    = "cfg.access.proxies"
+	KeyAccessDuration   = "cfg.access.duration_hours"
+	KeyAccessUser       = "cfg.access.user"
+	KeyAccessCodeHash   = "access_code_hash"
+	KeyAccessUserHash   = "access_user_hash"
 
 	KeyLogLevel       = "cfg.log.level"
 	KeyLogFile        = "cfg.log.file"
@@ -84,15 +91,9 @@ func (c *Config) ToSettings() map[string]string {
 		KeyGuardDryRun:        strconv.FormatBool(c.Guard.DryRun),
 		KeyAccessEnabled:      strconv.FormatBool(c.Access.Enabled),
 		KeyAccessPortalListen: c.Access.PortalListen,
-		KeyAccessMode:         c.Access.Mode,
-		KeyAccessProtectAll:   strconv.FormatBool(c.Access.ProtectAll),
-		KeyAccessPorts:        c.Access.Ports.String(),
-		KeyAccessProxies:      strings.Join(c.Access.Proxies, ","),
-		KeyAccessDuration:     strconv.Itoa(c.Access.DurationHours),
 		KeyAccessFailWindow:   strconv.Itoa(c.Access.FailWindowSeconds),
 		KeyAccessFailThresh:   strconv.Itoa(c.Access.FailThreshold),
 		KeyAccessBanHours:     strconv.Itoa(c.Access.BanHours),
-		KeyAccessUser:         c.Access.AccessUser,
 		KeyLogLevel:           c.Log.Level,
 		KeyLogFile:            c.Log.File,
 		KeyUpdateEnabled:      strconv.FormatBool(c.Update.Enabled),
@@ -149,29 +150,12 @@ func FromSettings(m map[string]string) (*Config, error) {
 	// 必须读 —— 否则重启之后认证方式还在、凭据没了，等于把已经设好密码的
 	// 门户悄悄改回"谁都不用密码"。它们只由 FromSettings 单向读取，
 	// 由 handlers_access 的专用接口写入。
+	// 访问认证的全局参数。凭据（访问码 / 账号 / 适用范围 / 有效期）不在配置里：
+	// 它们是 model.AccessCredential，存在自己的表里，由 store.AccessCredentials 读。
+	// 旧版本写在这里的那几个键由 store.MigrateLegacyAccessCredential 一次性迁移。
 	c.Access.Enabled = parseBool(m[KeyAccessEnabled], c.Access.Enabled)
 	if v := strings.TrimSpace(m[KeyAccessPortalListen]); v != "" {
 		c.Access.PortalListen = v
-	}
-	if v := strings.TrimSpace(m[KeyAccessMode]); v != "" {
-		c.Access.Mode = v
-	}
-	c.Access.ProtectAll = parseBool(m[KeyAccessProtectAll], c.Access.ProtectAll)
-	if v := m[KeyAccessPorts]; strings.TrimSpace(v) != "" {
-		// 解析不了保持空集合，交给 normalizeAccess 决定是否报错：
-		// 开启状态下三类覆盖都没有会被拒绝（那是"以为受保护、实际没管"的陷阱），
-		// 关闭状态下空集合无害。
-		if ports, err := portrange.Parse(v); err == nil {
-			c.Access.Ports = ports
-		}
-	}
-	if v := m[KeyAccessProxies]; strings.TrimSpace(v) != "" {
-		// 用逗号分隔存：代理名里不会出现逗号（frp 的 proxyName 不接受），
-		// 而这一列人类要读（备份、手工改库），用 JSON 数组反而更难看清。
-		c.Access.Proxies = strings.Split(v, ",")
-	}
-	if v := parseInt(m[KeyAccessDuration], -1); v >= 0 {
-		c.Access.DurationHours = v
 	}
 	if v := parseInt(m[KeyAccessFailWindow], 0); v > 0 {
 		c.Access.FailWindowSeconds = v
@@ -182,9 +166,6 @@ func FromSettings(m map[string]string) (*Config, error) {
 	if v := parseInt(m[KeyAccessBanHours], -1); v >= 0 {
 		c.Access.BanHours = v
 	}
-	c.Access.AccessUser = strings.TrimSpace(m[KeyAccessUser])
-	c.Access.CodeHash = strings.TrimSpace(m[KeyAccessCodeHash])
-	c.Access.UserHash = strings.TrimSpace(m[KeyAccessUserHash])
 
 	if v := strings.TrimSpace(m[KeyLogLevel]); v != "" {
 		c.Log.Level = v

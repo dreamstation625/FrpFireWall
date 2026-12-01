@@ -80,6 +80,7 @@ func (s *Store) migrate() error {
 		&model.RuleChange{},
 		&model.FirewallProfile{},
 		&model.Setting{},
+		&model.AccessCredential{},
 		&model.AccessSession{},
 	)
 }
@@ -792,22 +793,22 @@ func (s *Store) UpsertAccessSession(a *model.AccessSession) error {
 	if a.CreatedAt.IsZero() {
 		a.CreatedAt = now
 	}
+	// 冲突列是 (ip, cred_id) 而不是 ip：同一地址用不同凭据各留一行，
+	// 各自带自己的到期时间。只按 ip 冲突会让第二次认证覆盖掉第一次的范围。
 	return s.db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "ip"}},
+		Columns:   []clause.Column{{Name: "ip"}, {Name: "cred_id"}},
 		DoUpdates: clause.AssignmentColumns([]string{"expires_at", "method", "user", "country", "province", "updated_at"}),
 	}).Create(a).Error
 }
 
-// AccessSession 按 IP 取一条会话。不存在返回 (nil, nil)。
-func (s *Store) AccessSession(ip string) (*model.AccessSession, error) {
+// AccessSessionsByIP 取某个来源地址的全部会话（同一 IP × 多条凭据）。
+//
+// 不再有"按 IP 取一条"的版本：授权是可叠加的，一个 IP 可能同时握着
+// 运维码与客户码两份范围，只返回一条会让其中一份静默失效。
+func (s *Store) AccessSessionsByIP(ip string) ([]model.AccessSession, error) {
 	var rows []model.AccessSession
-	if err := s.db.Where("ip = ?", ip).Limit(1).Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	if len(rows) == 0 {
-		return nil, nil
-	}
-	return &rows[0], nil
+	err := s.db.Where("ip = ?", ip).Order("cred_id ASC").Find(&rows).Error
+	return rows, err
 }
 
 // AccessSessions 返回全部会话，按到期时间升序（永久排最后，界面上一眼看到谁快过期）。
@@ -817,7 +818,10 @@ func (s *Store) AccessSessions() ([]model.AccessSession, error) {
 	return out, err
 }
 
-// DeleteAccessSession 按 IP 解除一条会话。
+// DeleteAccessSession 按 IP 解除该地址的**全部**会话。
+//
+// 界面上的"下线"就是这个语义：把这个人赶出去，而不是"只收回他某一份权限"
+// —— 后者在列表里以 IP 为行、看不出有几种权限，做成分条删除只会让人误操作。
 func (s *Store) DeleteAccessSession(ip string) (int64, error) {
 	tx := s.db.Where("ip = ?", ip).Delete(&model.AccessSession{})
 	return tx.RowsAffected, tx.Error
@@ -829,6 +833,58 @@ func (s *Store) DeleteAccessSessions(ips []string) (int64, error) {
 		return 0, nil
 	}
 	tx := s.db.Where("ip IN ?", ips).Delete(&model.AccessSession{})
+	return tx.RowsAffected, tx.Error
+}
+
+// DeleteAccessSessionsByCred 撤销某条凭据授予的全部会话。
+//
+// 凭据被删除或停用时调用：那条凭据没了，它开过的门就该一起关掉。
+// 不做这件事的表现是"删了凭据，之前认证过的人还能继续进"—— 那是安全方向上的漏洞。
+func (s *Store) DeleteAccessSessionsByCred(credID uint) (int64, error) {
+	tx := s.db.Where("cred_id = ?", credID).Delete(&model.AccessSession{})
+	return tx.RowsAffected, tx.Error
+}
+
+// ---------- 访问凭据 ----------
+
+// AccessCredentials 返回全部凭据，按类型再按 ID 排（界面上码在前、账号在后）。
+func (s *Store) AccessCredentials() ([]model.AccessCredential, error) {
+	var out []model.AccessCredential
+	err := s.db.Order("type ASC, id ASC").Find(&out).Error
+	return out, err
+}
+
+// AccessCredential 按 ID 取一条。不存在返回 (nil, nil)。
+func (s *Store) AccessCredential(id uint) (*model.AccessCredential, error) {
+	var rows []model.AccessCredential
+	if err := s.db.Where("id = ?", id).Limit(1).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return &rows[0], nil
+}
+
+// SaveAccessCredential 新增或更新一条凭据，返回落库后的行（带自增 ID）。
+func (s *Store) SaveAccessCredential(c *model.AccessCredential) error {
+	now := time.Now()
+	c.UpdatedAt = now
+	if c.ID == 0 {
+		c.CreatedAt = now
+		return s.db.Create(c).Error
+	}
+	// 用 Select 明确列出可改字段：updated_at 之外一律由调用方给定，
+	// 避免 GORM 把 bool 零值（Enabled=false）当成"没设"而跳过更新。
+	return s.db.Model(&model.AccessCredential{}).Where("id = ?", c.ID).
+		Select("name", "type", "username", "secret_hash", "protect_all",
+			"ports", "proxies", "duration_hours", "enabled", "updated_at").
+		Updates(c).Error
+}
+
+// DeleteAccessCredential 删除一条凭据。
+func (s *Store) DeleteAccessCredential(id uint) (int64, error) {
+	tx := s.db.Where("id = ?", id).Delete(&model.AccessCredential{})
 	return tx.RowsAffected, tx.Error
 }
 

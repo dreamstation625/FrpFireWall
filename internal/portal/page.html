@@ -89,6 +89,35 @@
     border-color: var(--brand); background: var(--card);
     box-shadow: 0 0 0 3.5px color-mix(in oklab, var(--brand) 16%, transparent);
   }
+  /* Tab：只在两种凭据都存在时出现，所以平时是 hidden 的。
+     样式刻意做得比输入框弱 —— 它是"选入口"，不是页面主体。 */
+  .tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    padding: 4px;
+    margin: 0 0 16px;
+    background: var(--bg-2, #f2f4f7);
+    border-radius: 10px;
+  }
+  .tab {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 13px;
+    font-weight: 500;
+    padding: 8px 0;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: background .15s, color .15s;
+  }
+  .tab.on {
+    background: var(--card, #fff);
+    color: var(--ink);
+    box-shadow: 0 1px 2px rgba(16, 24, 40, .08);
+  }
+
   .code-input {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     letter-spacing: .12em; font-size: 16px; text-align: center;
@@ -175,22 +204,35 @@
 
       <div class="msg" id="msg"></div>
 
+      <!-- 同时存在访问码与账号时，用 Tab 让访客自己选入口。
+           不做"单框自动识别"：两种凭据的输入形态不同（一栏 vs 两栏），
+           自动猜意味着访客填了用户名却忘密码时，程序会拿用户名去当访问码比一遍，
+           失败原因就变得没法解释。 -->
+      <div class="tabs" id="tabs" hidden>
+        <button type="button" class="tab" id="tab-code" data-method="code">访问码</button>
+        <button type="button" class="tab" id="tab-user" data-method="user">账号</button>
+      </div>
+
       <form id="f" autocomplete="off">
-        <div class="field" id="f-code">
-          <label for="code">访问码</label>
-          <input id="code" class="input code-input" type="password" inputmode="text"
-                 autocomplete="off" placeholder="请输入访问码" spellcheck="false">
+        <div id="pane-code">
+          <div class="field" id="f-code">
+            <label for="code">访问码</label>
+            <input id="code" class="input code-input" type="password" inputmode="text"
+                   autocomplete="off" placeholder="请输入访问码" spellcheck="false">
+          </div>
         </div>
 
-        <div class="field" id="f-user" hidden>
-          <label for="user">用户名</label>
-          <input id="user" class="input" type="text" autocomplete="username"
-                 placeholder="用户名" spellcheck="false">
-        </div>
-        <div class="field" id="f-pass" hidden>
-          <label for="pass">密码</label>
-          <input id="pass" class="input" type="password" autocomplete="current-password"
-                 placeholder="密码">
+        <div id="pane-user" hidden>
+          <div class="field">
+            <label for="user">用户名</label>
+            <input id="user" class="input" type="text" autocomplete="username"
+                   placeholder="用户名" spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="pass">密码</label>
+            <input id="pass" class="input" type="password" autocomplete="current-password"
+                   placeholder="密码">
+          </div>
         </div>
 
         <button type="submit" id="btn">验证并进入</button>
@@ -240,10 +282,11 @@
   }
 
   function renderMeta() {
+    // 有效期在凭据上（每条可以不同），所以这里不报"本次有效期" ——
+    // 认证通过后由 renderDone 用返回的实际剩余时间来说，比预先猜更准。
     var rows = [];
-    if (info.scope) rows.push(['适用范围', esc(info.scope)]);
-    if (info.duration_label) rows.push(['本次有效期', esc(info.duration_label)]);
-    if (info.fail_threshold > 0) rows.push(['失败上限', esc(info.fail_threshold) + ' 次 / 10 分钟']);
+    if (info.scope) rows.push(['覆盖范围', esc(info.scope)]);
+    if (info.fail_threshold > 0) rows.push(['失败上限', esc(info.fail_threshold) + ' 次']);
     if (!rows.length) return;
     $('meta').innerHTML = rows.map(function (r) {
       return '<div><span>' + r[0] + '</span><span class="mono">' + r[1] + '</span></div>';
@@ -251,16 +294,40 @@
     $('meta').hidden = false;
   }
 
+  // method 是当前选中的认证方式。同时有两种凭据时由 Tab 决定，
+  // 只有一种时直接锁定 —— 只配了访问码却显示"账号"Tab，点进去必然失败，
+  // 那种 Tab 不该出现。
+  var method = 'code';
+
+  function setMethod(m) {
+    method = m === 'user' ? 'user' : 'code';
+    var isUser = method === 'user';
+    $('pane-code').hidden = isUser;
+    $('pane-user').hidden = !isUser;
+    $('tab-code').classList.toggle('on', !isUser);
+    $('tab-user').classList.toggle('on', isUser);
+    $('title').textContent = isUser ? '需要登录' : '需要认证';
+    $('sub').textContent = isUser
+      ? '此服务仅对已认证的访客开放。请输入用户名与密码。'
+      : '此服务仅对已认证的访客开放。请输入访问码。';
+    // 切换 Tab 时清掉提示：上一条错误说的是另一种方式，留着会误导。
+    if (typeof hideMsg === 'function') hideMsg();
+    else $('msg').className = 'msg';
+    setTimeout(function () { (isUser ? $('user') : $('code')).focus(); }, 60);
+  }
+
   function renderForm() {
-    var code = info.mode !== 'user';
-    $('f-code').hidden = !code;
-    $('f-user').hidden = code;
-    $('f-pass').hidden = code;
-    if (!code) {
-      $('title').textContent = '需要登录';
-      $('sub').textContent = '此服务仅对已认证的访客开放。请输入用户名与密码。';
+    var hasCode = !!info.has_code, hasUser = !!info.has_user;
+    if (!hasCode && !hasUser) {
+      // 开着闸门却没有可用凭据：这不是访客的错，别让他对着输入框猜。
+      $('f').hidden = true;
+      $('title').textContent = '暂不可用';
+      $('sub').textContent = '管理员尚未配置可用的访问凭据，请联系管理员。';
+      return;
     }
-    setTimeout(function () { (code ? $('code') : $('user')).focus(); }, 60);
+    // 只有一种凭据时不显示 Tab：那个 Tab 点了也是错。
+    $('tabs').hidden = !(hasCode && hasUser);
+    setMethod(hasCode ? 'code' : 'user');
   }
 
   function renderDone(d) {
@@ -312,15 +379,18 @@
       });
   }
 
+  $('tab-code').addEventListener('click', function () { setMethod('code'); });
+  $('tab-user').addEventListener('click', function () { setMethod('user'); });
+
   form.addEventListener('submit', function (e) {
     e.preventDefault();
     hideMsg();
     var body;
-    if (info && info.mode === 'user') {
-      body = { user: $('user').value.trim(), pass: $('pass').value };
+    if (method === 'user') {
+      body = { method: 'user', user: $('user').value.trim(), pass: $('pass').value };
       if (!body.user || !body.pass) { show('请填写用户名与密码'); return; }
     } else {
-      body = { code: $('code').value.trim() };
+      body = { method: 'code', code: $('code').value.trim() };
       if (!body.code) { show('请输入访问码'); return; }
     }
     setBusy(true);
@@ -333,7 +403,7 @@
       var text = (r.body && r.body.error) || '认证失败，请重试';
       if (r.status === 429) text = text + '（这个页面也有人在使用）';
       show(text);
-      var input = info && info.mode === 'user' ? $('pass') : $('code');
+      var input = method === 'user' ? $('pass') : $('code');
       input.value = '';
       input.focus();
     }).catch(function () {

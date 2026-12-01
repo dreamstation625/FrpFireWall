@@ -10,6 +10,7 @@
 package portrange
 
 import (
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -38,6 +39,49 @@ type Range struct {
 // 重复端口进来，生成的规则虽然多半还能被内核接受，但读起来完全无法判断
 // 是不是写错了。现在归一化由类型本身兜住，驱动那边再兜一层（见 Normalize）。
 type Set []Range
+
+// SetType 是给**数据库列**用的 Set 形态。
+//
+// 直接用 Set 当 GORM 字段会失败：它是 []Range（结构体切片），
+// database/sql 不认识，写入时报 "unsupported type portrange.Range"。
+// 这里换成 string 的别名，并实现 driver.Valuer / sql.Scanner，
+// 于是库里的形态是 "8080,9000-9100"（与项目其它地方存端口的写法一致，
+// 人打开库也能看懂），内存里仍能一行 Set(t) 拿回区间语义。
+//
+// 为什么不给 Set 本身加这两个方法：那样 Set 就绑上了 database/sql，
+// 而它在判定路径上被大量使用（每条连接都要 Contains 一次），
+// 让一个热路径上的纯计算类型背一个 SQL 依赖不划算。
+type SetType string
+
+// Value 实现 driver.Valuer。空集合存空串。
+func (t SetType) Value() (driver.Value, error) {
+	return string(t), nil
+}
+
+// Scan 实现 sql.Scanner。读到的字符串原样收下，由 Parse 决定合法性 ——
+// 库里的坏值不该让整次查询失败（那会让面板打不开），让它解析成空集合即可。
+func (t *SetType) Scan(v any) error {
+	switch x := v.(type) {
+	case nil:
+		*t = ""
+	case string:
+		*t = SetType(x)
+	case []byte:
+		*t = SetType(x)
+	default:
+		*t = ""
+	}
+	return nil
+}
+
+// Set 把列值还原成可判定的集合。解析失败返回空集合（见 Scan 的说明）。
+func (t SetType) Set() Set {
+	s, err := Parse(string(t))
+	if err != nil {
+		return nil
+	}
+	return s
+}
 
 // Contains 判断实际目的端口是否属于集合，不展开区间。
 func (s Set) Contains(port int) bool {

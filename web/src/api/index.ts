@@ -167,13 +167,18 @@ export const api = {
     http.put('/frps/protect-ports', body),
 
   // ---- 访问认证 ----
+  // 全局参数：开关、认证页监听、失败策略。部分更新，只传改过的字段。
   getAccess: () => http.get('/access'),
-  // 非凭据部分（开关 / 端口 / 有效期 / 失败策略）。部分更新：只传改过的字段。
   updateAccess: (body: Record<string, unknown>) => http.put('/access', body),
-  // 凭据单独走这个接口：并进 updateAccess 会让"改个端口"的保存顺带把凭据清空
-  // （前端拿不到哈希，回传的必然是空串）。
-  updateAccessCredential: (body: Record<string, unknown>) =>
-    http.put('/access/credential', body),
+  // 凭据是独立资源：一条凭据自带适用范围与有效期。
+  // 与 updateAccess 分开是关键 —— 并在一起会让"改个端口"的保存顺带
+  // 把凭据清空（前端拿不到哈希，回传的必然是空串）。
+  listCredentials: () => http.get('/access/credentials'),
+  createCredential: (body: Record<string, unknown>) =>
+    http.post('/access/credentials', body),
+  updateCredential: (id: number, body: Record<string, unknown>) =>
+    http.put(`/access/credentials/${id}`, body),
+  deleteCredential: (id: number) => http.delete(`/access/credentials/${id}`),
   accessSessions: () => http.get('/access/sessions'),
   revokeAccessSessions: (body: Record<string, unknown>) =>
     http.post('/access/sessions/revoke', body),

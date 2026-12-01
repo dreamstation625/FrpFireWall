@@ -115,64 +115,15 @@ type AccessConfig struct {
 	// 这个功能就等于没开。
 	PortalListen string `json:"portal_listen"`
 
-	// Mode 认证方式：code（统一访问码）| user（用户名 + 密码）。
+	// 凭据、适用范围、有效期都不在这里：它们属于**单条凭据**（model.AccessCredential），
+	// 存在自己的表里，由面板的凭据接口维护。这一段只放"全站只有一份"的参数。
 	//
-	// 两种方式互斥而不是并存：并存意味着"猜对访问码也算过"，而访问码是共用
-	// 弱口令，等于把账号密码那道门绕过。想换方式就切这一项。
-	Mode string `json:"mode"`
-
-	// CodeHash 是访问码的 bcrypt 哈希，只对 Mode=code 有意义。
-	//
-	// 存哈希而不是明文：这份配置会随备份、导出、截图一起流出，明文的访问码
-	// 等于把受保护端口直接公开。
-	CodeHash string `json:"-"`
-
-	// AccessUser / UserHash 是账号模式下的用户名与密码哈希（bcrypt）。
-	// 只对 Mode=user 有意义。
-	AccessUser string `json:"user"`
-	UserHash   string `json:"-"`
-
-	// ProtectAll 为 true 时，**所有**隧道都要先认证，忽略 Ports / Proxies。
-	//
-	// 加这个开关是因为"逐个列"在两种场景下都不好用：隧道多的时候列起来烦，
-	// 而随机端口 / 负载均衡组根本列不出端口号。打开它之后判定不再依赖"学到端口"
-	// 这件事，认的是"这条连接走的是本机 frps"本身。
-	//
-	// 与下面的列表是**互斥**关系（打开时列表被忽略），不是叠加：
-	// 叠加会让界面出现"全部 + 还勾着三个"这种没法解释的状态。
-	ProtectAll bool `json:"protect_all"`
-
-	// Ports 是需要认证的目的端口集合。
-	//
-	// 只有落在集合里的连接会被要求先认证 —— 里面通常放 Web 面板、管理后台这类
-	// 想给外人看的隧道，而 SSH / 数据库这类干脆不配代理端口、或者不放进这个集合。
-	//
-	// 与 Proxies 是**并集**关系：命中任一即要求认证。端口用来应对"这条隧道配了
-	// 固定端口"，代理名用来应对"端口列不出来或会变"。
-	Ports portrange.Set `json:"ports"`
-
-	// Proxies 是需要认证的代理（隧道）名，精确匹配、大小写敏感。
-	//
-	// 为什么需要它：目的端口来自 NewProxy 回调学到的固定 remotePort，
-	// 随机端口、负载均衡组、UDP 代理都学不到 —— 那类隧道按端口永远匹配不上，
-	// 而代理名在 NewProxy / NewUserConn 两个回调里都有，是隧道的稳定身份。
-	//
-	// 精确匹配而不是子串：`web` 命中 `web-10` 会让"只保护 web"变成"顺带保护
-	// web-10 到 web-99"，而那种错误在界面上完全看不出来。
-	Proxies []string `json:"proxies"`
-
-	// DurationHours 是认证通过后的有效期，单位小时。0 表示永久。
-	//
-	// 用小时这一种单位而不是"档位字符串"：档位是界面的事（1h/12h/1d/3d/7d/30d/
-	// 永久），存成小时只有一种解释，读的时候不用再解析一遍文本。
-	// 界面上的档位换算见 model.AccessDurationPresets。
-	DurationHours int `json:"duration_hours"`
+	// 这样切开的理由：访问码与账号可以同时存在、各自带各自的适用范围
+	// （运维码只进 SSH、客户码只进业务隧道），一份全局配置表达不了这件事。
 
 	// FailWindowSeconds / FailThreshold：这么多秒内失败达到这么多次，
-	// 就把该来源 IP 封在受保护端口上。
-	//
-	// 与 Policy 的频控窗口分开配置：访问认证是**人**在手动敲密码，正常人的
-	// 错误节奏和 frpc 心跳/重连的频率完全不是一回事，共用一套阈值只会两头不讨好。
+	// 就把该来源 IP 封在受保护端口上。全站一份 —— 失败封禁是防爆破的，
+	// 不该按凭据分别设，否则最弱的那条凭据会把整站的门槛拉低。
 	FailWindowSeconds int `json:"fail_window_seconds"`
 	FailThreshold     int `json:"fail_threshold"`
 
@@ -269,8 +220,6 @@ func Default() *Config {
 		Access: AccessConfig{
 			Enabled:           false,
 			PortalListen:      DefaultAccessPortalListen,
-			Mode:              AccessModeCode,
-			DurationHours:     DefaultAccessDurationHours,
 			FailWindowSeconds: DefaultAccessFailWindowSeconds,
 			FailThreshold:     DefaultAccessFailThreshold,
 			BanHours:          DefaultAccessBanHours,
@@ -377,16 +326,6 @@ func (c *Config) normalizeAccess() error {
 	if strings.TrimSpace(a.PortalListen) == "" {
 		a.PortalListen = DefaultAccessPortalListen
 	}
-	if a.Mode == "" {
-		a.Mode = AccessModeCode
-	}
-	if !ValidAccessMode(a.Mode) {
-		return fmt.Errorf("访问认证方式只能是 %s 或 %s，当前 %q",
-			AccessModeCode, AccessModeUser, a.Mode)
-	}
-	if a.DurationHours < 0 {
-		return fmt.Errorf("认证有效期不能为负数（当前 %d 小时）；填 0 表示永久", a.DurationHours)
-	}
 	if a.FailWindowSeconds <= 0 {
 		a.FailWindowSeconds = DefaultAccessFailWindowSeconds
 	}
@@ -396,36 +335,13 @@ func (c *Config) normalizeAccess() error {
 	if a.BanHours < 0 {
 		return fmt.Errorf("认证失败封禁时长不能为负数（当前 %d 小时）；填 0 表示永久", a.BanHours)
 	}
-	a.Ports = a.Ports.Normalize()
-	a.Proxies = normalizeProxyNames(a.Proxies)
-
-	if !a.Enabled {
-		// 关掉时不做额外校验：用户可能先把开关关掉、再去整理凭据和端口。
-		// 这时报"凭据没配"只会挡住他关掉这个功能。
-		return nil
-	}
-
-	// 下面这些只在开启时才有意义 —— 关着的时候它们是"草稿"，不该拦人。
+	// 关着的时候不做额外校验：用户可能先把开关关掉、再去整理凭据。
+	// 这时报"没有可用凭据"只会挡住他关掉这个功能。
 	//
-	// 三种覆盖方式（全部 / 端口 / 代理名）至少要有一种：都没有等于"开了开关
-	// 但一个隧道都管不住"，那是界面上看不出来的空转。
-	if !a.ProtectAll && len(a.Ports) == 0 && len(a.Proxies) == 0 {
-		return fmt.Errorf("开启访问认证时至少要指定一类保护对象：" +
-			"选「全部隧道」，或列出需要认证的端口 / 代理名")
-	}
-	switch a.Mode {
-	case AccessModeCode:
-		if strings.TrimSpace(a.CodeHash) == "" {
-			return fmt.Errorf("访问认证方式为「访问码」时必须先设置访问码")
-		}
-	case AccessModeUser:
-		if strings.TrimSpace(a.AccessUser) == "" {
-			return fmt.Errorf("访问认证方式为「用户名 + 密码」时必须填写用户名")
-		}
-		if strings.TrimSpace(a.UserHash) == "" {
-			return fmt.Errorf("访问认证方式为「用户名 + 密码」时必须先设置密码")
-		}
-	}
+	// 至于"开着却没有可用凭据"这种情况，这里也判不了：凭据在另一张表里，
+	// 配置对象看不到它们。那道校验由 authgate/potal 在渲染时给出提示
+	// （认证页会显示"管理员尚未配置可用的访问凭据"），比在保存配置时
+	// 误报要稳妥 —— 保存配置的动作不该因为凭据表的状态而失败。
 	return nil
 }
 

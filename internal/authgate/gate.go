@@ -15,9 +15,21 @@
 //     TCP 代理层（成本与"只能挡明文 HTTP"的代价都远高于收益）。
 //  2. 只能挡"连过来"这件事，挡不住对方直接扫别的端口 —— 与地区拦截同一条边界。
 //
-// 判定入口是 RequiresAuth + Verdict：前者回答"这个目的端口要不要认证"，
-// 后者回答"这个来源现在通不通"。两者都在插件回调的同步路径上，
-// 必须快；所有会阻塞的活（bcrypt、写库）都不在这条路径上。
+// # 多凭据模型（2026-12 起）
+//
+// 每条凭据（AccessCredential）**自带适用范围**，判定分两步：
+//
+//	① 这条连接（端口 / 代理名）命中哪些凭据的范围？
+//	② 这个来源 IP 是否已通过其中任意一条？
+//
+// 两步都满足才放行。①②都为空表示这条隧道不在任何凭据的保护范围内，直接放行。
+//
+// 授权是**可叠加**的：同一 IP 通过了运维码与客户码，就同时拥有两份范围。
+// 会话因此按 (IP, 凭据) 存多行，而不是一个 IP 一行。
+//
+// 判定入口是 RequiresAuth + Check：前者回答"要不要认证"，后者回答"现在通不通"。
+// 两者都在插件回调的同步路径上，必须快；所有会阻塞的活（bcrypt、写库）
+// 都不在这条路径上。
 package authgate
 
 import (
@@ -37,19 +49,28 @@ import (
 
 // Gate 是访问认证的运行期状态。
 //
-// 会话与失败计数都在内存里：判定路径每来一个连接都要查一次，走库会把它拖成
-// 磁盘 IO 的速度。库里那份用于重启恢复与界面展示，内存这份是判定的权威。
+// 凭据、会话与失败计数都在内存里：判定路径每来一个连接都要查一次，走库会把它
+// 拖成磁盘 IO 的速度。库里那份用于重启恢复与界面展示，内存这份是判定的权威。
 type Gate struct {
 	store *store.Store
 	log   *slog.Logger
 	// rec 是活动记录器（写事件 + 触发封禁），由 guard 提供。
 	rec Recorder
 
-	mu       sync.RWMutex
-	cfg      config.AccessConfig
-	sessions map[string]*model.AccessSession
+	mu sync.RWMutex
+	// cfg 只剩全局参数（开关、认证页监听、失败策略）。凭据相关的项已搬到
+	// AccessCredential 上 —— 那里的范围是"每条凭据各自一份"。
+	cfg     config.AccessConfig
+	creds   []model.AccessCredential
+	session map[sessionKey]*model.AccessSession
 	// fails 是"失败计数"，键为来源 IP。窗口在判定时才裁剪，不需要定时清。
 	fails map[string]*failWindow
+}
+
+// sessionKey 是会话的主键：一个来源 × 一条凭据。
+type sessionKey struct {
+	IP     string
+	CredID uint
 }
 
 // Recorder 是 Gate 向 guard 请求副作用的最小接口。
@@ -67,60 +88,111 @@ type Recorder interface {
 	PushEvent(e *model.Event)
 }
 
-// New 创建 Gate。cfg 是启动时的配置快照，之后由 SetConfig 热改。
+// New 创建 Gate。cfg 是启动时的配置快照，之后由 SetConfig 热改；
+// 凭据由 Load 从库里读。
 func New(st *store.Store, cfg config.AccessConfig, rec Recorder, log *slog.Logger) *Gate {
 	if log == nil {
 		log = slog.Default()
 	}
 	return &Gate{
-		store:    st,
-		log:      log,
-		rec:      rec,
-		cfg:      cfg,
-		sessions: make(map[string]*model.AccessSession),
-		fails:    make(map[string]*failWindow),
+		store:   st,
+		log:     log,
+		rec:     rec,
+		cfg:     cfg,
+		session: make(map[sessionKey]*model.AccessSession),
+		fails:   make(map[string]*failWindow),
 	}
 }
 
-// Load 从库里恢复全部会话。启动时调一次。
+// Load 从库里恢复凭据与会话。启动时调一次，凭据变更后也调一次。
 //
-// 过期行顺手清掉：它们在判定里本来就不会命中，留着只是让界面上的列表变长。
+// 过期会话顺手清掉：它们在判定里本来就不会命中，留着只是让界面上的列表变长。
+// 指向已删除/停用凭据的会话也一并清掉 —— 那条凭据已经不能开门了。
 func (g *Gate) Load() error {
+	creds, err := g.store.AccessCredentials()
+	if err != nil {
+		return fmt.Errorf("读取访问凭据失败: %w", err)
+	}
 	rows, err := g.store.AccessSessions()
 	if err != nil {
 		return fmt.Errorf("读取访问认证会话失败: %w", err)
 	}
+
+	aliveCred := make(map[uint]bool, len(creds))
+	for _, c := range creds {
+		if c.Enabled {
+			aliveCred[c.ID] = true
+		}
+	}
+
 	now := time.Now()
-	alive := make(map[string]*model.AccessSession, len(rows))
-	expired := make([]string, 0, 8)
+	alive := make(map[sessionKey]*model.AccessSession, len(rows))
+	gone := make([]string, 0, 8)
 	for i := range rows {
 		r := rows[i]
-		if !r.Active(now) {
-			expired = append(expired, r.IP)
+		if !r.Active(now) || (r.CredID != 0 && !aliveCred[r.CredID]) {
+			gone = append(gone, r.IP)
 			continue
 		}
 		cp := r
-		alive[r.IP] = &cp
+		alive[sessionKey{IP: r.IP, CredID: r.CredID}] = &cp
 	}
+
 	g.mu.Lock()
-	g.sessions = alive
+	g.creds = creds
+	g.session = alive
 	g.mu.Unlock()
 
-	if len(expired) > 0 {
-		if _, err := g.store.DeleteAccessSessions(expired); err != nil {
+	if len(gone) > 0 {
+		if _, err := g.store.DeleteAccessSessions(gone); err != nil {
 			// 清不掉不影响判定（内存里已经剔除了），只是库会慢慢变脏。
-			g.log.Warn("清理过期认证会话失败", "err", err, "count", len(expired))
+			g.log.Warn("清理失效认证会话失败", "err", err, "count", len(gone))
 		}
 	}
-	if len(alive) > 0 {
-		g.log.Info("已恢复访问认证会话", "count", len(alive))
+	if len(alive) > 0 || len(creds) > 0 {
+		g.log.Info("已加载访问认证", "credentials", len(creds), "sessions", len(alive))
 	}
 	return nil
 }
 
-// SetConfig 热改配置。改完之后判定立即按新值执行。
+// ReloadCredentials 重新读一遍凭据，并清掉指向已失效凭据的会话。
 //
-// 只改开关/端口/有效期这类参数，不碰会话：改配置不该把已经登录的人踢下线
+// 凭据增删改之后调用。不停机、不踢掉仍然有效的人：只有那些所属凭据
+// 被删/停用的会话会被撤销（那条凭据已经不能开门了）。
+func (g *Gate) ReloadCredentials() error {
+	creds, err := g.store.AccessCredentials()
+	if err != nil {
+		return err
+	}
+	alive := make(map[uint]bool, len(creds))
+	for _, c := range creds {
+		if c.Enabled {
+			alive[c.ID] = true
+		}
+	}
+
+	g.mu.Lock()
+	g.creds = creds
+	dead := make([]string, 0, 4)
+	for k, s := range g.session {
+		if k.CredID != 0 && !alive[k.CredID] {
+			delete(g.session, k)
+			dead = append(dead, s.IP)
+		}
+	}
+	g.mu.Unlock()
+
+	if len(dead) > 0 {
+		if _, err := g.store.DeleteAccessSessions(dead); err != nil {
+			g.log.Warn("清理失效认证会话失败", "err", err, "count", len(dead))
+		}
+	}
+	return nil
+}
+
+// SetConfig 热改全局参数（开关、认证页监听、失败策略）。
+//
+// 只改这些，不碰凭据与会话：改配置不该把已经登录的人踢下线
 // （除非他自己关掉了总开关 —— 那种情况本来就不该再放行任何连接）。
 func (g *Gate) SetConfig(cfg config.AccessConfig) {
 	g.mu.Lock()
@@ -128,18 +200,20 @@ func (g *Gate) SetConfig(cfg config.AccessConfig) {
 	g.mu.Unlock()
 }
 
-// Config 返回当前配置的副本。
+// Config 返回当前全局配置的副本。
 func (g *Gate) Config() config.AccessConfig {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	return g.cfg
 }
 
-// Ports 返回需要认证的端口集合副本。
-func (g *Gate) Ports() portrange.Set {
+// Credentials 返回全部凭据的副本（含哈希，仅供内部与测试使用）。
+func (g *Gate) Credentials() []model.AccessCredential {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	return append(portrange.Set(nil), g.cfg.Ports...)
+	out := make([]model.AccessCredential, len(g.creds))
+	copy(out, g.creds)
+	return out
 }
 
 // HasPortal 判断认证页是否可用（开关打开且配置了监听地址）。
@@ -173,53 +247,34 @@ func (g *Gate) PortalHint() string {
 	return addr
 }
 
+// covering 返回适用范围覆盖这条隧道的**启用**凭据。调用方持锁。
+func (g *Gate) coveringLocked(port int, proxy string) []model.AccessCredential {
+	out := make([]model.AccessCredential, 0, 2)
+	for _, c := range g.creds {
+		if !c.Enabled {
+			continue
+		}
+		if c.Covers(port, proxy) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // RequiresAuth 判断这次连接是否需要先认证。
 //
-// 三个维度是**并集**：ProtectAll（全部隧道）或端口命中或代理名命中，任一成立
-// 即要求认证。分成这几个维度是为了覆盖两种不同的配置习惯 —— 有的隧道配了固定
-// 端口（按端口写直观），有的端口根本列不出来（随机端口 / 负载均衡组 / UDP，
-// 只能按代理名写），还有的干脆整台机器都想挡（ProtectAll）。
+// 只要有一条启用凭据的范围覆盖它，就需要认证 —— 换句话说，**保护范围是所有
+// 凭据范围的并集**。这样"新增一条只覆盖 SSH 的凭据"不会影响业务隧道的既有行为。
 //
-// 总开关关掉时恒为 false：关掉之后不应存在任何"半开"的状态，否则用户点了
-// 保存还看到有人在被拦，只会怀疑开关没生效。
-//
-// port <= 0 表示端口未知。此时**端口这一维不参与判定**，但仍然可以靠代理名或
-// ProtectAll 命中 —— 这正是按代理名存在的意义。反过来说：既不知道端口、代理名
-// 也没列、又没开 ProtectAll 的隧道不会被要求认证，这是这套配置的边界，
-// 界面上必须写出来（见 AccessConfig.Proxies 的说明）。
+// 总开关关掉时恒为 false，且没有启用凭据时也恒为 false：两种情况都不该出现
+// "有人还在被拦"的半开状态，否则用户会怀疑开关没生效。
 func (g *Gate) RequiresAuth(port int, proxy string) bool {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	if !g.cfg.Enabled {
 		return false
 	}
-	if g.cfg.ProtectAll {
-		return true
-	}
-	if port > 0 && g.cfg.Ports.Contains(port) {
-		return true
-	}
-	return matchProxy(g.cfg.Proxies, proxy)
-}
-
-// matchProxy 判断代理名是否在列表里。精确匹配、大小写敏感。
-//
-// 不做子串匹配：`web` 命中 `web-10` 会让"只保护 web"变成"顺带保护 web-10 到
-// web-99"，而那种错误在界面上完全看不出来 —— 只有实际连一下才发现被挡了。
-// 也不归一化大小写：frp 的代理名是大小写敏感的标识符。
-func matchProxy(list []string, proxy string) bool {
-	if proxy == "" {
-		// NewUserConn 一定带代理名；空串说明这条连接没有隧道身份（或调用方没传）。
-		// 空串绝不去匹配列表 —— 列表里若混进空串（历史数据、导入失误），
-		// 那会变成"所有隧道都要认证"。
-		return false
-	}
-	for _, p := range list {
-		if p == proxy {
-			return true
-		}
-	}
-	return false
+	return len(g.coveringLocked(port, proxy)) > 0
 }
 
 // Check 判断某个来源能否访问某条隧道。allow=false 时 reason 是给用户看的原因。
@@ -228,25 +283,58 @@ func matchProxy(list []string, proxy string) bool {
 // 决定事件里写什么），allow 才是结论。分开返回是因为"因为未认证被拒"和
 // "因为被封禁被拒"在排障时是两件事，而拒绝文案也完全不同。
 func (g *Gate) Check(addr netip.Addr, port int, proxy string) (required bool, allow bool, reason string) {
-	if !g.RequiresAuth(port, proxy) {
-		return false, true, ""
-	}
 	addr = addr.Unmap()
 	ip := addr.String()
 	now := time.Now()
 
 	g.mu.RLock()
-	s := g.sessions[ip]
-	enabled := g.cfg.Enabled
-	g.mu.RUnlock()
+	defer g.mu.RUnlock()
 
-	if s == nil || !s.Active(now) {
-		if enabled {
-			return true, false, "该服务需要先通过访问认证"
+	if !g.cfg.Enabled {
+		return false, true, ""
+	}
+	covers := g.coveringLocked(port, proxy)
+	if len(covers) == 0 {
+		return false, true, ""
+	}
+
+	// 命中任意一条已认证的凭据即放行（授权可叠加，这里是取并集）。
+	for _, c := range covers {
+		if s := g.session[sessionKey{IP: ip, CredID: c.ID}]; s != nil && s.Active(now) {
+			return true, true, ""
 		}
+	}
+	// 升级前留下的会话（CredID=0）只在那条凭据仍然是唯一一条时兜底，
+	// 否则它会把"新增凭据"变成"新人直接能进"。见 legacySessionLocked 的说明。
+	if g.legacySessionLocked(ip, now) {
 		return true, true, ""
 	}
-	return true, true, ""
+	return true, false, "该服务需要先通过访问认证"
+}
+
+// legacySessionLocked 处理升级前留下的 CredID=0 会话。
+//
+// 旧版本只有一条全局凭据，会话不记凭据 ID。升级后如果直接把 CredID=0 的会话
+// 当成"哪条都能用"，等于任何一条新建的凭据都对老会话敞开 —— 那是安全漏洞。
+// 反过来全部作废又会让所有已认证的人掉线。
+//
+// 折中：只有当**启用凭据恰好只有一条**时才认这条老会话（那种情况下"唯一那条"
+// 就是它当年对应的凭据）。一旦管理员开始配第二条凭据，老会话自动失效 ——
+// 这时他已经在改认证配置了，重新认证一次是合理预期。
+func (g *Gate) legacySessionLocked(ip string, now time.Time) bool {
+	enabled := 0
+	for _, c := range g.creds {
+		if c.Enabled {
+			enabled++
+		}
+	}
+	if enabled != 1 {
+		return false
+	}
+	if s := g.session[sessionKey{IP: ip, CredID: 0}]; s != nil {
+		return s.Active(now)
+	}
+	return false
 }
 
 // ---- 失败计数 ----
@@ -288,6 +376,9 @@ func (w *failWindow) count(now time.Time, win time.Duration) int {
 //
 // 计数与封禁在同一把锁里完成：分开做的话，并发请求会各自读到"还差一次"，
 // 于是谁都不触发封禁 —— 阈值在并发下形同虚设。
+//
+// 封禁范围取**全部启用凭据范围的并集**：猜错访问码的人不该因为"他猜的是运维码"
+// 就只封 SSH，也不该因此被连带封掉整台机器。并集之外仍然不碰（见 BanAccess 的说明）。
 func (g *Gate) recordFailure(addr netip.Addr) (banned bool) {
 	addr = addr.Unmap()
 	ip := addr.String()
@@ -314,11 +405,22 @@ func (g *Gate) recordFailure(addr netip.Addr) (banned bool) {
 	if n >= threshold {
 		delete(g.fails, ip)
 	}
-	// 封禁范围跟着覆盖方式走：整台都保护时封 frp 端口（列不出具体端口），
-	// 否则封配置里的那组端口。
+	// 封禁范围：任一启用的凭据开了「全部隧道」→ 封 frp 端口（列不出具体端口）；
+	// 否则取所有凭据端口范围的并集。
 	scope := model.ScopeCustom
-	ports := append(portrange.Set(nil), cfg.Ports...)
-	if cfg.ProtectAll {
+	var ports portrange.Set
+	full := false
+	for _, c := range g.creds {
+		if !c.Enabled {
+			continue
+		}
+		if c.ProtectAll {
+			full = true
+			break
+		}
+		ports = ports.Merge(c.Ports.Set())
+	}
+	if full {
 		scope = model.ScopeFrp
 		ports = nil
 	}
@@ -334,6 +436,16 @@ func (g *Gate) recordFailure(addr netip.Addr) (banned bool) {
 	dur := time.Duration(banHours) * time.Hour
 	reason := fmt.Sprintf("访问认证连续失败 %d 次（%d 分钟内）", n, int(win.Minutes()))
 	if err := g.rec.BanAccess(addr, scope, ports, reason, dur); err != nil {
+		// custom 但没有任何端口（比如所有凭据都只按代理名配）时 BanAccess 会拒绝
+		// 执行并报错。那种情况退到 frp —— 封得比"具体端口"宽一点，但仍在 frps
+		// 这条链上，不会误伤 SSH。这比"不封"安全，比"全端口"克制。
+		if ports == nil || len(ports) == 0 {
+			if err2 := g.rec.BanAccess(addr, model.ScopeFrp, nil, reason, dur); err2 == nil {
+				g.log.Warn("访问认证失败触发封禁（退化为 frp 端口：凭据未配置具体端口）",
+					"ip", ip, "fails", n, "hours", banHours)
+				return true
+			}
+		}
 		g.log.Error("访问认证失败封禁执行失败", "ip", ip, "err", err)
 		return false
 	}
@@ -350,30 +462,31 @@ func (g *Gate) ClearFailures(ip string) {
 
 // ---- 会话管理 ----
 
-// Grant 记录一次认证通过，并按配置的有效期落库。
+// Grant 记录一次认证通过，并按**该凭据**的有效期落库。
 //
-// method 是 code / user，user 是账号模式下通过的用户名。
-// 重复认证等价于续期：把到期时间往后推，而不是叠一条新记录。
-func (g *Gate) Grant(addr netip.Addr, method, user, country, province string) (*model.AccessSession, error) {
+// 重复认证等价于续期：同一条 (IP, 凭据) 把到期时间往后推，而不是叠一条新记录。
+// 不同凭据各留一行 —— 授权是可叠加的。
+func (g *Gate) Grant(addr netip.Addr, cred *model.AccessCredential, user, country, province string) (*model.AccessSession, error) {
 	addr = addr.Unmap()
 	ip := addr.String()
 
-	g.mu.Lock()
-	cfg := g.cfg
-	g.mu.Unlock()
+	if cred == nil {
+		return nil, fmt.Errorf("凭据为空")
+	}
 
 	now := time.Now()
 	s := &model.AccessSession{
 		IP:        ip,
-		Method:    method,
+		CredID:    cred.ID,
+		Method:    cred.Type,
 		User:      user,
 		Country:   country,
 		Province:  province,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	if cfg.DurationHours > 0 {
-		e := now.Add(time.Duration(cfg.DurationHours) * time.Hour)
+	if cred.DurationHours > 0 {
+		e := now.Add(time.Duration(cred.DurationHours) * time.Hour)
 		s.ExpiresAt = &e
 	}
 
@@ -384,13 +497,13 @@ func (g *Gate) Grant(addr netip.Addr, method, user, country, province string) (*
 	}
 
 	g.mu.Lock()
-	g.sessions[ip] = s
+	g.session[sessionKey{IP: ip, CredID: cred.ID}] = s
 	delete(g.fails, ip)
 	g.mu.Unlock()
 	return s, nil
 }
 
-// Revoke 解除某个 IP 的认证。界面上的"强制下线"与过期清理都走这里。
+// Revoke 解除某个 IP 的**全部**认证。界面上的"强制下线"与过期清理都走这里。
 func (g *Gate) Revoke(ip string) error {
 	ip = strings.TrimSpace(ip)
 	if ip == "" {
@@ -400,7 +513,11 @@ func (g *Gate) Revoke(ip string) error {
 		return err
 	}
 	g.mu.Lock()
-	delete(g.sessions, ip)
+	for k := range g.session {
+		if k.IP == ip {
+			delete(g.session, k)
+		}
+	}
 	delete(g.fails, ip)
 	g.mu.Unlock()
 	return nil
@@ -422,8 +539,15 @@ func (g *Gate) RevokeMany(ips []string) (int, error) {
 		return 0, err
 	}
 	g.mu.Lock()
+	for k := range g.session {
+		for _, ip := range clean {
+			if k.IP == ip {
+				delete(g.session, k)
+				break
+			}
+		}
+	}
 	for _, ip := range clean {
-		delete(g.sessions, ip)
 		delete(g.fails, ip)
 	}
 	g.mu.Unlock()
@@ -433,27 +557,19 @@ func (g *Gate) RevokeMany(ips []string) (int, error) {
 // RevokeAll 清空全部会话。关掉认证或想"所有人重新认证"时用。
 func (g *Gate) RevokeAll() (int, error) {
 	g.mu.RLock()
-	ips := make([]string, 0, len(g.sessions))
-	for ip := range g.sessions {
-		ips = append(ips, ip)
+	ips := make([]string, 0, len(g.session))
+	for k := range g.session {
+		ips = append(ips, k.IP)
 	}
 	g.mu.RUnlock()
 	return g.RevokeMany(ips)
 }
 
-// Session 按 IP 查一条会话（可能已过期，调用方自己看 Active）。
-func (g *Gate) Session(ip string) (*model.AccessSession, bool) {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	s, ok := g.sessions[ip]
-	return s, ok
-}
-
 // Sessions 返回当前全部会话的副本，按到期时间升序（永久排最后）。
 func (g *Gate) Sessions() []model.AccessSession {
 	g.mu.RLock()
-	out := make([]model.AccessSession, 0, len(g.sessions))
-	for _, s := range g.sessions {
+	out := make([]model.AccessSession, 0, len(g.session))
+	for _, s := range g.session {
 		out = append(out, *s)
 	}
 	g.mu.RUnlock()
@@ -465,8 +581,24 @@ func (g *Gate) Sessions() []model.AccessSession {
 		if a.ExpiresAt != nil && !a.ExpiresAt.Equal(*b.ExpiresAt) {
 			return a.ExpiresAt.Before(*b.ExpiresAt)
 		}
-		return a.IP < b.IP
+		if a.IP != b.IP {
+			return a.IP < b.IP
+		}
+		return a.CredID < b.CredID
 	})
+	return out
+}
+
+// SessionForIP 返回某个 IP 的全部会话（同一来源可能握着多份授权）。
+func (g *Gate) SessionForIP(ip string) []model.AccessSession {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	out := make([]model.AccessSession, 0, 2)
+	for k, s := range g.session {
+		if k.IP == ip {
+			out = append(out, *s)
+		}
+	}
 	return out
 }
 
@@ -475,10 +607,10 @@ func (g *Gate) PurgeExpired() int {
 	now := time.Now()
 	g.mu.Lock()
 	gone := make([]string, 0, 4)
-	for ip, s := range g.sessions {
+	for k, s := range g.session {
 		if !s.Active(now) {
-			gone = append(gone, ip)
-			delete(g.sessions, ip)
+			gone = append(gone, k.IP)
+			delete(g.session, k)
 		}
 	}
 	g.mu.Unlock()
@@ -494,26 +626,38 @@ func (g *Gate) PurgeExpired() int {
 // Stats 是给界面看的汇总。
 type Stats struct {
 	Enabled bool `json:"enabled"`
-	// Sessions 是仍然有效的会话数。
+	// Credentials 是启用中的凭据数。
+	Credentials int `json:"credentials"`
+	// Sources 是已认证的**不同来源地址**数（同一 IP 握多份授权只算一个）。
+	Sources int `json:"sources"`
+	// Sessions 是会话条数（IP × 凭据）。
 	Sessions int `json:"sessions"`
 	// Permanent 是其中永久有效的条数。
 	Permanent int `json:"permanent"`
 }
 
-// Stats 汇总当前会话。
+// Stats 汇总当前状态。
 func (g *Gate) Stats() Stats {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	st := Stats{Enabled: g.cfg.Enabled}
 	now := time.Now()
-	for _, s := range g.sessions {
+	ips := make(map[string]struct{}, len(g.session))
+	for _, c := range g.creds {
+		if c.Enabled {
+			st.Credentials++
+		}
+	}
+	for k, s := range g.session {
 		if !s.Active(now) {
 			continue
 		}
 		st.Sessions++
+		ips[k.IP] = struct{}{}
 		if s.Permanent() {
 			st.Permanent++
 		}
 	}
+	st.Sources = len(ips)
 	return st
 }

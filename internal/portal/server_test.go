@@ -10,11 +10,12 @@ import (
 
 	"github.com/dreamstation625/FrpFireWall/internal/authgate"
 	"github.com/dreamstation625/FrpFireWall/internal/config"
+	"github.com/dreamstation625/FrpFireWall/internal/model"
 	"github.com/dreamstation625/FrpFireWall/internal/portrange"
 	"github.com/dreamstation625/FrpFireWall/internal/store"
 )
 
-func newTestServer(t *testing.T, enabled bool) (*Server, *authgate.Gate) {
+func newTestServer(t *testing.T, enabled bool) (*Server, *authgate.Gate, *store.Store) {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "data"))
 	if err != nil {
@@ -28,20 +29,42 @@ func newTestServer(t *testing.T, enabled bool) (*Server, *authgate.Gate) {
 	}
 	cfg := config.AccessConfig{
 		Enabled:       enabled,
-		Mode:          config.AccessModeCode,
-		CodeHash:      h,
-		Ports:         portrange.Ports(8080),
-		DurationHours: 24,
 		FailThreshold: 5,
 		BanHours:      1,
 		PortalListen:  "0.0.0.0:7931",
 	}
+	// 凭据要落库、再让 Gate 加载：范围与有效期都属于凭据，
+	// 全局配置里已经没有它们了。
+	cred := &model.AccessCredential{
+		Name: "web", Type: model.CredCode, SecretHash: h,
+		Ports: portrange.SetType("8080"), DurationHours: 24, Enabled: true,
+	}
+	if err := st.SaveAccessCredential(cred); err != nil {
+		t.Fatal(err)
+	}
 	gate := authgate.New(st, cfg, nil, nil)
-	return New(gate, "127.0.0.1:0", nil), gate
+	if err := gate.Load(); err != nil {
+		t.Fatalf("加载凭据失败: %v", err)
+	}
+	return New(gate, "127.0.0.1:0", nil), gate, st
+}
+
+// updateCred 改一条已有凭据并让 Gate 重新加载。
+//
+// 走真实的 store + ReloadCredentials，而不是给生产代码加"测试专用"入口：
+// 那样测出来的才是界面保存时真正发生的事。
+func updateCred(t *testing.T, st *store.Store, gate *authgate.Gate, c model.AccessCredential) {
+	t.Helper()
+	if err := st.SaveAccessCredential(&c); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.ReloadCredentials(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestPageIsServedAndSelfContained(t *testing.T) {
-	s, _ := newTestServer(t, true)
+	s, _, _ := newTestServer(t, true)
 	rec := httptest.NewRecorder()
 	s.handlePage(rec, httptest.NewRequest("GET", "/", nil))
 
@@ -58,6 +81,16 @@ func TestPageIsServedAndSelfContained(t *testing.T) {
 	if !strings.Contains(body, "/api/access/login") {
 		t.Error("页面应调用认证接口")
 	}
+	// 分 Tab：两种凭据并存时由访客选入口，而不是让服务端去猜。
+	for _, want := range []string{`id="tabs"`, `id="tab-code"`, `id="tab-user"`, `method: 'code'`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("页面应包含 %q（分 Tab 的入口）", want)
+		}
+	}
+	// 旧实现按全局 mode 二选一渲染，那个字段已经不存在了。
+	if strings.Contains(body, "info.mode") {
+		t.Error("页面不该再读全局 info.mode（凭据可能两种并存）")
+	}
 	// 曾经有一句固定说明（"认证状态按来源 IP 记录…"）。用户明确要求去掉：
 	// 页面只保留任务必需的信息，必要说明放在文档里。
 	if strings.Contains(body, "认证状态按来源 IP 记录") {
@@ -70,7 +103,7 @@ func TestPageIsServedAndSelfContained(t *testing.T) {
 }
 
 func TestPageOnlyServesRoot(t *testing.T) {
-	s, _ := newTestServer(t, true)
+	s, _, _ := newTestServer(t, true)
 	rec := httptest.NewRecorder()
 	s.handlePage(rec, httptest.NewRequest("GET", "/whatever", nil))
 	if rec.Code != http.StatusNotFound {
@@ -79,7 +112,7 @@ func TestPageOnlyServesRoot(t *testing.T) {
 }
 
 func TestPageRejectsPost(t *testing.T) {
-	s, _ := newTestServer(t, true)
+	s, _, _ := newTestServer(t, true)
 	rec := httptest.NewRecorder()
 	s.handlePage(rec, httptest.NewRequest("POST", "/", nil))
 	if rec.Code != http.StatusMethodNotAllowed {
@@ -88,7 +121,7 @@ func TestPageRejectsPost(t *testing.T) {
 }
 
 func TestPageSetsSecurityHeaders(t *testing.T) {
-	s, _ := newTestServer(t, true)
+	s, _, _ := newTestServer(t, true)
 	rec := httptest.NewRecorder()
 	s.handlePage(rec, httptest.NewRequest("GET", "/", nil))
 	// 认证页收密码，CSP 与 no-store 必须都在。
@@ -104,7 +137,7 @@ func TestPageSetsSecurityHeaders(t *testing.T) {
 }
 
 func TestInfoNeverIncludesCredential(t *testing.T) {
-	s, gate := newTestServer(t, true)
+	s, gate, _ := newTestServer(t, true)
 	rec := httptest.NewRecorder()
 	s.handleInfo(rec, httptest.NewRequest("GET", "/api/access/info", nil))
 
@@ -119,14 +152,18 @@ func TestInfoNeverIncludesCredential(t *testing.T) {
 		t.Fatal("info 应返回 ok")
 	}
 	raw := rec.Body.String()
-	if strings.Contains(raw, gate.Config().CodeHash) {
-		t.Error("info 里不能出现凭据哈希")
+	// 响应里不能出现任何一条凭据的哈希。
+	for _, c := range gate.Credentials() {
+		if c.SecretHash != "" && strings.Contains(raw, c.SecretHash) {
+			t.Error("info 里不能出现凭据哈希")
+		}
 	}
-	if body.Data["mode"] != "code" {
-		t.Errorf("应返回认证方式，实际 %v", body.Data["mode"])
+	// 页面靠这两个布尔决定显示哪几个 Tab，不再有"全局认证方式"这个概念。
+	if body.Data["has_code"] != true {
+		t.Errorf("有访问码凭据时 has_code 应为 true，实际 %v", body.Data["has_code"])
 	}
-	if body.Data["duration_label"] != "1 天" {
-		t.Errorf("有效期文案不正确: %v", body.Data["duration_label"])
+	if body.Data["has_user"] != false {
+		t.Errorf("没有账号凭据时 has_user 应为 false，实际 %v", body.Data["has_user"])
 	}
 	// 覆盖范围由后端渲染，保证与判定逻辑一致。
 	if body.Data["scope"] != "端口 8080" {
@@ -135,9 +172,9 @@ func TestInfoNeverIncludesCredential(t *testing.T) {
 }
 
 func TestLoginSucceedsAndThenStatusShowsAuthenticated(t *testing.T) {
-	s, _ := newTestServer(t, true)
+	s, _, _ := newTestServer(t, true)
 
-	body := strings.NewReader(`{"code":"secret"}`)
+	body := strings.NewReader(`{"method":"code","code":"secret"}`)
 	req := httptest.NewRequest("POST", "/api/access/login", body)
 	req.RemoteAddr = "198.51.100.7:5555"
 	rec := httptest.NewRecorder()
@@ -166,8 +203,8 @@ func TestLoginSucceedsAndThenStatusShowsAuthenticated(t *testing.T) {
 }
 
 func TestLoginRejectsWrongCode(t *testing.T) {
-	s, _ := newTestServer(t, true)
-	req := httptest.NewRequest("POST", "/api/access/login", strings.NewReader(`{"code":"nope"}`))
+	s, _, _ := newTestServer(t, true)
+	req := httptest.NewRequest("POST", "/api/access/login", strings.NewReader(`{"method":"code","code":"nope"}`))
 	req.RemoteAddr = "198.51.100.9:5555"
 	rec := httptest.NewRecorder()
 	s.handleLogin(rec, req)
@@ -177,11 +214,11 @@ func TestLoginRejectsWrongCode(t *testing.T) {
 }
 
 func TestLoginRateLimited(t *testing.T) {
-	s, _ := newTestServer(t, true)
+	s, _, _ := newTestServer(t, true)
 	// 桶容量是 loginBurst；连打超过它应该开始 429。
 	got429 := false
 	for i := 0; i < loginBurst+3; i++ {
-		req := httptest.NewRequest("POST", "/api/access/login", strings.NewReader(`{"code":"x"}`))
+		req := httptest.NewRequest("POST", "/api/access/login", strings.NewReader(`{"method":"code","code":"x"}`))
 		req.RemoteAddr = "198.51.100.10:5555"
 		rec := httptest.NewRecorder()
 		s.handleLogin(rec, req)
@@ -196,8 +233,8 @@ func TestLoginRateLimited(t *testing.T) {
 }
 
 func TestLoginRejectsOversizedBody(t *testing.T) {
-	s, _ := newTestServer(t, true)
-	big := `{"code":"` + strings.Repeat("a", 8<<10) + `"}`
+	s, _, _ := newTestServer(t, true)
+	big := `{"method":"code","code":"` + strings.Repeat("a", 8<<10) + `"}`
 	req := httptest.NewRequest("POST", "/api/access/login", strings.NewReader(big))
 	req.RemoteAddr = "198.51.100.11:5555"
 	rec := httptest.NewRecorder()
@@ -227,11 +264,13 @@ func TestClientAddrHandlesIPv6(t *testing.T) {
 }
 
 func TestInfoScopeForProtectAll(t *testing.T) {
-	s, gate := newTestServer(t, true)
-	cfg := gate.Config()
-	cfg.ProtectAll = true
-	cfg.Ports = nil
-	gate.SetConfig(cfg)
+	s, gate, st := newTestServer(t, true)
+	// 把现有那条凭据改成「全部隧道」：范围属于凭据，不在全局配置里。
+	creds := gate.Credentials()
+	c := creds[0]
+	c.ProtectAll = true
+	c.Ports = ""
+	updateCred(t, st, gate, c)
 
 	rec := httptest.NewRecorder()
 	s.handleInfo(rec, httptest.NewRequest("GET", "/api/access/info", nil))
@@ -247,10 +286,11 @@ func TestInfoScopeForProtectAll(t *testing.T) {
 }
 
 func TestInfoScopeListsProxiesToo(t *testing.T) {
-	s, gate := newTestServer(t, true)
-	cfg := gate.Config()
-	cfg.Proxies = []string{"web"}
-	gate.SetConfig(cfg)
+	s, gate, st := newTestServer(t, true)
+	creds := gate.Credentials()
+	c := creds[0]
+	c.Proxies = []string{"web"}
+	updateCred(t, st, gate, c)
 
 	rec := httptest.NewRecorder()
 	s.handleInfo(rec, httptest.NewRequest("GET", "/api/access/info", nil))

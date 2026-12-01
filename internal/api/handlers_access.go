@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -10,84 +11,60 @@ import (
 	"github.com/dreamstation625/FrpFireWall/internal/authgate"
 	"github.com/dreamstation625/FrpFireWall/internal/config"
 	"github.com/dreamstation625/FrpFireWall/internal/model"
+	"github.com/dreamstation625/FrpFireWall/internal/portrange"
 )
 
-// accessView 是面板「访问认证」页要的数据。
+// accessView 是面板「访问认证」页顶部要的全局参数。
 //
-// 凭据只回"有没有配"，**绝不回哈希**：哈希虽然是单向的，但它就是凭据本身
-// （拿到就能离线爆破），没有理由让它离开服务端。界面需要知道的只有
-// "已设置 / 未设置"，据此决定是显示"修改"还是"设置"。
+// 凭据不在这里：它们走 /access/credentials 单独列，因为一条凭据的信息量
+// 远超"配置项"（名字 + 类型 + 适用范围 + 有效期 + 是否已设密码），
+// 塞进同一个对象会让保存路径又变回"整体提交"，那正是旧版本的坑。
 type accessView struct {
 	config.AccessConfig
-	CodeSet bool `json:"code_set"`
-	UserSet bool `json:"user_set"`
 	// PortalHint 是给管理员看的认证页地址提示（0.0.0.0 会渲染成 <服务器地址>）。
 	PortalHint string `json:"portal_hint"`
-	// Presets 是可选的时长档位，由后端给出，前端不自己维护一份。
-	Presets []model.AccessDurationPreset `json:"duration_presets"`
-	Stats   authgate.Stats               `json:"stats"`
-	// PortList 是 ports 的数组形态，供前端按项编辑（端口是区间，不适合塞进一格）。
-	PortList []string `json:"port_list"`
-	// ProxyList 同上，空时给空数组而不是 null —— 前端 v-for 一个 null 会直接报错。
-	ProxyList []string `json:"proxy_list"`
+	// Stats 是会话与凭据的汇总。
+	Stats authgate.Stats `json:"stats"`
+	// DurationPresets 是可选的有效期档位，由后端给出，前端不自己维护一份。
+	DurationPresets []model.AccessDurationPreset `json:"duration_presets"`
 }
 
-// handleGetAccess 返回访问认证配置。
+// handleGetAccess 返回全局参数。
 func (s *Server) handleGetAccess(c *gin.Context) {
 	if s.gate == nil {
 		fail(c, 503, "访问认证模块未初始化")
 		return
 	}
-	cfg := s.gate.Config()
-	ok(c, s.buildAccessView(cfg))
+	ok(c, s.buildAccessView())
 }
 
-func (s *Server) buildAccessView(cfg config.AccessConfig) accessView {
-	v := accessView{
-		AccessConfig: cfg,
-		CodeSet:      strings.TrimSpace(cfg.CodeHash) != "",
-		UserSet:      strings.TrimSpace(cfg.UserHash) != "",
-		Presets:      model.AccessDurationPresets,
-		Stats:        s.gate.Stats(),
-		PortList:     formatPortStrings(cfg.Ports),
-		ProxyList:    append([]string{}, cfg.Proxies...),
+func (s *Server) buildAccessView() accessView {
+	return accessView{
+		AccessConfig:    s.gate.Config(),
+		PortalHint:      s.gate.PortalHint(),
+		Stats:           s.gate.Stats(),
+		DurationPresets: model.AccessDurationPresets,
 	}
-	if s.gate != nil {
-		v.PortalHint = s.gate.PortalHint()
-	}
-	// 哈希一律不出去，哪怕 json:"-" 已经挡了一层 —— 这里把内存里那份也擦掉，
-	// 免得将来有人改了 tag 就把凭据漏出去。
-	v.CodeHash = ""
-	v.UserHash = ""
-	// Ports 的文本形态与 PortList 重复，且文本形态在空集合时是空串、
-	// 前端拿它渲染会得到"一片空白"而不是"没有端口"。统一用 PortList。
-	v.Ports = nil
-	return v
 }
 
-// handleUpdateAccess 保存非凭据部分（开关、端口、有效期、失败策略）。
+// handleUpdateAccess 保存全局参数（开关、认证页监听、失败策略）。
 //
-// 凭据走 handleUpdateAccessCredential，原因见路由处的注释。
+// 凭据不在这里：它们各自是一个资源，见 handleUpdateCredential。
+// 分开是刻意的 —— 旧版本把凭据并进同一个 PUT，导致"改个端口"
+// 就把凭据清空（前端拿不到哈希，回传空串）。
 func (s *Server) handleUpdateAccess(c *gin.Context) {
 	if s.gate == nil {
 		fail(c, 503, "访问认证模块未初始化")
 		return
 	}
-	// 用指针接收可选字段：PUT /access 是**部分更新**，前端只提交它改过的项时，
-	// 值类型字段会被绑定成零值 —— 那样一保存就会把有效期改成"永久"、
-	// 把端口清空。这个坑在本项目里踩过一次（见 DESIGN D24）。
+	// 指针接收可选字段：这是**部分更新**，前端只提交改过的项时，
+	// 值类型字段会被绑定成零值 —— 一保存就把失败窗口改成 0。
 	var in struct {
-		Enabled           *bool     `json:"enabled"`
-		Mode              *string   `json:"mode"`
-		ProtectAll        *bool     `json:"protect_all"`
-		Ports             *[]string `json:"ports"`
-		Proxies           *[]string `json:"proxies"`
-		DurationHours     *int      `json:"duration_hours"`
-		FailWindowSeconds *int      `json:"fail_window_seconds"`
-		FailThreshold     *int      `json:"fail_threshold"`
-		BanHours          *int      `json:"ban_hours"`
-		PortalListen      *string   `json:"portal_listen"`
-		User              *string   `json:"user"`
+		Enabled           *bool   `json:"enabled"`
+		PortalListen      *string `json:"portal_listen"`
+		FailWindowSeconds *int    `json:"fail_window_seconds"`
+		FailThreshold     *int    `json:"fail_threshold"`
+		BanHours          *int    `json:"ban_hours"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badRequest(c, "请求格式不正确："+err.Error())
@@ -95,33 +72,11 @@ func (s *Server) handleUpdateAccess(c *gin.Context) {
 	}
 
 	cur := s.gate.Config()
-
 	if in.Enabled != nil {
 		cur.Enabled = *in.Enabled
 	}
-	if in.Mode != nil {
-		cur.Mode = strings.TrimSpace(*in.Mode)
-	}
-	if in.ProtectAll != nil {
-		cur.ProtectAll = *in.ProtectAll
-	}
-	if in.Ports != nil {
-		ports, err := parsePortStrings(*in.Ports)
-		if err != nil {
-			badRequest(c, err.Error())
-			return
-		}
-		cur.Ports = ports
-	}
-	if in.Proxies != nil {
-		cur.Proxies = *in.Proxies
-	}
-	if in.DurationHours != nil {
-		if !model.ValidAccessDuration(*in.DurationHours) {
-			badRequest(c, "有效期只能从预设档位里选")
-			return
-		}
-		cur.DurationHours = *in.DurationHours
+	if in.PortalListen != nil {
+		cur.PortalListen = strings.TrimSpace(*in.PortalListen)
 	}
 	if in.FailWindowSeconds != nil {
 		cur.FailWindowSeconds = *in.FailWindowSeconds
@@ -132,25 +87,26 @@ func (s *Server) handleUpdateAccess(c *gin.Context) {
 	if in.BanHours != nil {
 		cur.BanHours = *in.BanHours
 	}
-	if in.PortalListen != nil {
-		cur.PortalListen = strings.TrimSpace(*in.PortalListen)
-	}
-	if in.User != nil {
-		cur.AccessUser = strings.TrimSpace(*in.User)
-	}
 
-	// 走与启动时同一套校验：库里读出来的值和界面上提交的值必须守同一套规矩，
-	// 否则"界面能存、重启起不来"。
 	if err := cur.Validate(); err != nil {
 		badRequest(c, err.Error())
 		return
 	}
-
-	if err := s.saveAccessConfig(cur); err != nil {
+	if err := s.store.SetSettings(cur.ToSettings()); err != nil {
 		serverErr(c, err)
 		return
 	}
-	s.applyAccess(cur)
+
+	prev := s.gate.Config()
+	s.gate.SetConfig(cur)
+
+	// 关掉总开关时清掉所有会话：否则下次打开时那批人还带着上一个周期的
+	// 认证直接进来，而管理员以为"关掉等于重置"。
+	if prev.Enabled && !cur.Enabled {
+		if n, err := s.gate.RevokeAll(); err == nil && n > 0 {
+			s.log.Info("访问认证已关闭，清除全部会话", "count", n)
+		}
+	}
 
 	_ = s.store.AddEvent(&model.Event{
 		Category: model.EvtConfig,
@@ -158,146 +114,292 @@ func (s *Server) handleUpdateAccess(c *gin.Context) {
 		Detail:   fmt.Sprintf("更新访问认证：%s", describeAccessState(cur)),
 		Actor:    s.currentUser(c),
 	})
-	ok(c, s.buildAccessView(cur))
+	ok(c, s.buildAccessView())
 }
 
-// handleUpdateAccessCredential 设置访问码或账号密码。
-//
-// 单独一个接口，理由是不让"改个端口"的保存路径有机会把凭据覆盖成空
-// （见路由注释）。这里只接受明文，服务端自己算 bcrypt —— 让前端算意味着
-// 哈希算法进了浏览器，而且换成本只要改后端一行。
-func (s *Server) handleUpdateAccessCredential(c *gin.Context) {
+// ---- 凭据 ----
+
+// credentialView 是凭据在界面上的形态。**不含哈希**。
+type credentialView struct {
+	model.AccessCredential
+	// SecretSet 表示这条凭据已经设了访问码/密码。
+	SecretSet bool `json:"secret_set"`
+	// ScopeLabel / DurationLabel 是直接可显示的一句话，避免前端各拼一份。
+	ScopeLabel    string `json:"scope_label"`
+	DurationLabel string `json:"duration_label"`
+	// PortList 是 ports 的数组形态，供前端按项编辑（端口是区间，不适合塞进一格）。
+	PortList []string `json:"port_list"`
+	// ActiveSessions 是当前用这条凭据通过的来源数，界面上能看出"谁在用"。
+	ActiveSessions int `json:"active_sessions"`
+}
+
+func buildCredentialView(c model.AccessCredential, activeSessions int) credentialView {
+	v := credentialView{
+		AccessCredential: c,
+		SecretSet:        strings.TrimSpace(c.SecretHash) != "",
+		ScopeLabel:       authgate.ScopeLabel(&c),
+		DurationLabel:    authgate.DurationLabel(c.DurationHours),
+		PortList:         formatPortStrings(c.Ports.Set()),
+		ActiveSessions:   activeSessions,
+	}
+	// 哈希一律不出去，哪怕 json:"-" 已经挡了一层 —— 这里把内存里那份也擦掉，
+	// 免得将来有人改了 tag 就把凭据漏出去。
+	v.SecretHash = ""
+	if v.Proxies == nil {
+		v.Proxies = []string{}
+	}
+	return v
+}
+
+// handleListCredentials 列出全部凭据。
+func (s *Server) handleListCredentials(c *gin.Context) {
 	if s.gate == nil {
 		fail(c, 503, "访问认证模块未初始化")
 		return
 	}
-	var in struct {
-		// Code 非空表示要设置/更换访问码。传空串 = 清除。
-		Code *string `json:"code"`
-		// User / Pass 用于账号模式。Pass 非空才会写哈希。
-		User *string `json:"user"`
-		Pass *string `json:"pass"`
-		// ClearCode / ClearUser 显式清除（因为"不传"和"传空"在 JSON 里
-		// 都可能是空串，光靠值分不出意图；这里要求清除必须显式点）。
-		ClearCode bool `json:"clear_code"`
-		ClearUser bool `json:"clear_user"`
+	creds := s.gate.Credentials()
+
+	// 一次遍历算出每条凭据当前有多少来源在用。
+	active := make(map[uint]int, len(creds))
+	now := time.Now()
+	for _, sess := range s.gate.Sessions() {
+		if sess.Active(now) {
+			active[sess.CredID]++
+		}
 	}
+
+	items := make([]credentialView, 0, len(creds))
+	for _, c := range creds {
+		items = append(items, buildCredentialView(c, active[c.ID]))
+	}
+	ok(c, gin.H{"items": items})
+}
+
+// credentialInput 是新增/修改凭据的入参。
+//
+// 全部用指针：这是部分更新，"没传"与"传空"必须能区分 —— 否则改个名字
+// 就把密码哈希写成空串。Secret 留空表示"不修改"。
+type credentialInput struct {
+	Name          *string   `json:"name"`
+	Type          *string   `json:"type"`
+	Username      *string   `json:"username"`
+	Secret        *string   `json:"secret"`
+	ProtectAll    *bool     `json:"protect_all"`
+	Ports         *[]string `json:"ports"`
+	Proxies       *[]string `json:"proxies"`
+	DurationHours *int      `json:"duration_hours"`
+	Enabled       *bool     `json:"enabled"`
+}
+
+// apply 把入参合到一条凭据上。create=true 时要求必填项齐全。
+func (in credentialInput) apply(c *model.AccessCredential, create bool) error {
+	if in.Name != nil {
+		c.Name = strings.TrimSpace(*in.Name)
+	}
+	if in.Type != nil {
+		c.Type = strings.TrimSpace(*in.Type)
+	}
+	if in.Username != nil {
+		c.Username = strings.TrimSpace(*in.Username)
+	}
+	if in.ProtectAll != nil {
+		c.ProtectAll = *in.ProtectAll
+	}
+	if in.Ports != nil {
+		ports, err := parsePortStrings(*in.Ports)
+		if err != nil {
+			return err
+		}
+		// 落库形态是文本，内存形态是区间集合，转换在这一处做完。
+		c.Ports = portrange.SetType(ports.String())
+	}
+	if in.Proxies != nil {
+		c.Proxies = normalizeStrings(*in.Proxies)
+	}
+	if in.DurationHours != nil {
+		if !model.ValidAccessDuration(*in.DurationHours) {
+			return fmt.Errorf("有效期只能从预设档位里选")
+		}
+		c.DurationHours = *in.DurationHours
+	}
+	if in.Enabled != nil {
+		c.Enabled = *in.Enabled
+	}
+
+	// 密码/访问码：传了才改，留空表示保持原值。
+	// 这一条是整段代码里最容易写错的地方：当成"总是覆盖"的话，
+	// 改个备注就会把哈希清成空串，那条凭据等于被废掉。
+	if in.Secret != nil && strings.TrimSpace(*in.Secret) != "" {
+		secret := *in.Secret
+		if c.Type == model.CredUser {
+			if len(secret) < 6 {
+				return fmt.Errorf("密码至少 6 个字符")
+			}
+		} else if len(secret) < 4 {
+			return fmt.Errorf("访问码至少 4 个字符")
+		}
+		h, err := config.HashPassword(secret)
+		if err != nil {
+			return err
+		}
+		c.SecretHash = h
+	}
+
+	if create {
+		if c.Type != model.CredCode && c.Type != model.CredUser {
+			return fmt.Errorf("凭据类型只能是访问码或账号")
+		}
+		if strings.TrimSpace(c.SecretHash) == "" {
+			return fmt.Errorf("新建凭据必须设置访问码或密码")
+		}
+	}
+
+	// 类型决定哪些字段有意义。切换类型时清掉不匹配的字段，否则会留下
+	// "类型是访问码却带着用户名"这种脏数据，界面上看着很怪。
+	switch c.Type {
+	case model.CredCode:
+		c.Username = ""
+	case model.CredUser:
+		if c.Username == "" {
+			return fmt.Errorf("账号类型必须填写用户名")
+		}
+	default:
+		return fmt.Errorf("凭据类型只能是访问码或账号")
+	}
+	return nil
+}
+
+// handleCreateCredential 新增一条凭据。
+func (s *Server) handleCreateCredential(c *gin.Context) {
+	if s.gate == nil {
+		fail(c, 503, "访问认证模块未初始化")
+		return
+	}
+	var in credentialInput
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badRequest(c, "请求格式不正确："+err.Error())
 		return
 	}
 
-	cur := s.gate.Config()
-	changed := make([]string, 0, 2)
-
-	if in.ClearCode {
-		cur.CodeHash = ""
-		changed = append(changed, "清除访问码")
-	} else if in.Code != nil {
-		code := strings.TrimSpace(*in.Code)
-		if code == "" {
-			badRequest(c, "访问码不能为空；要清除请显式勾选清除")
-			return
-		}
-		if len(code) < 4 {
-			// 4 位是最低线而不是"够安全"的标准：访问码是共用口令，
-			// 真正的防护是失败封禁。定这个下限只是为了不让"1"这种值
-			// 在界面上显得像是配好了。
-			badRequest(c, "访问码至少 4 个字符")
-			return
-		}
-		h, err := config.HashPassword(code)
-		if err != nil {
-			serverErr(c, err)
-			return
-		}
-		cur.CodeHash = h
-		changed = append(changed, "设置访问码")
-	}
-
-	if in.ClearUser {
-		cur.UserHash = ""
-		changed = append(changed, "清除账号密码")
-	} else if in.Pass != nil {
-		pass := *in.Pass
-		if pass == "" {
-			badRequest(c, "密码不能为空；要清除请显式勾选清除")
-			return
-		}
-		if len(pass) < 6 {
-			badRequest(c, "密码至少 6 个字符")
-			return
-		}
-		h, err := config.HashPassword(pass)
-		if err != nil {
-			serverErr(c, err)
-			return
-		}
-		cur.UserHash = h
-		changed = append(changed, "设置账号密码")
-	}
-	if in.User != nil {
-		cur.AccessUser = strings.TrimSpace(*in.User)
-		changed = append(changed, "用户名："+cur.AccessUser)
-	}
-
-	if len(changed) == 0 {
-		badRequest(c, "没有要修改的凭据")
-		return
-	}
-
-	// 校验放在保存前：比如"清除了访问码但开关还开着且模式是访问码"，
-	// 这时必须拒绝，否则一保存就等于把认证门敞开。
-	if err := cur.Validate(); err != nil {
+	// Enabled 必须显式写 true：GORM 布尔列带 default:true，零值 false 会被
+	// 省略、然后由数据库填成 true —— 但内存里这条对象仍是 false，
+	// 直接拿去判会得出"刚建好就是停用"的结论。
+	cred := &model.AccessCredential{Enabled: true}
+	if err := in.apply(cred, true); err != nil {
 		badRequest(c, err.Error())
 		return
 	}
-	if err := s.saveAccessConfig(cur); err != nil {
+	if err := s.store.SaveAccessCredential(cred); err != nil {
 		serverErr(c, err)
 		return
 	}
-	s.applyAccess(cur)
+	if err := s.gate.ReloadCredentials(); err != nil {
+		s.log.Error("重载访问凭据失败", "err", err)
+	}
 
 	_ = s.store.AddEvent(&model.Event{
-		Category: model.EvtAuth,
+		Category: model.EvtAccess,
 		IP:       c.ClientIP(),
-		Detail:   "访问认证凭据变更：" + strings.Join(changed, "、"),
+		Detail:   "新增访问凭据：" + describeCredential(cred),
 		Actor:    s.currentUser(c),
 	})
-	ok(c, s.buildAccessView(cur))
+	ok(c, buildCredentialView(*cred, 0))
 }
 
-// saveAccessConfig 落库。凭据两项不在 ToSettings 里，单独写。
-func (s *Server) saveAccessConfig(cfg config.AccessConfig) error {
-	m := cfg.ToSettings()
-	// 哈希是凭据，不进 ToSettings；这里显式补上，否则 SetSettings 会写空串。
-	m[config.KeyAccessCodeHash] = cfg.CodeHash
-	m[config.KeyAccessUserHash] = cfg.UserHash
-	return s.store.SetSettings(m)
-}
-
-// applyAccess 让新配置在运行期生效。
-//
-// 与 config 的其它项不同，这一整段都是热生效的：端口集合、有效期、阈值、
-// 开关都在判定路径上现读，不需要重启。认证页监听地址是个例外 ——
-// 改监听要重开 socket，那条路仍然需要重启（界面上会提示）。
-func (s *Server) applyAccess(cfg config.AccessConfig) {
+// handleUpdateCredential 修改一条凭据。
+func (s *Server) handleUpdateCredential(c *gin.Context) {
 	if s.gate == nil {
+		fail(c, 503, "访问认证模块未初始化")
 		return
 	}
-	prev := s.gate.Config()
-	s.gate.SetConfig(cfg)
-
-	// 关掉总开关时把所有会话清掉：否则下次打开时，那批人还带着上一个周期的
-	// 认证直接进来，而管理员以为"关掉等于重置"。
-	if prev.Enabled && !cfg.Enabled {
-		if n, err := s.gate.RevokeAll(); err == nil && n > 0 {
-			s.log.Info("访问认证已关闭，清除全部会话", "count", n)
-		}
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		badRequest(c, "凭据 ID 不合法")
+		return
 	}
+
+	cred, err := s.store.AccessCredential(uint(id))
+	if err != nil {
+		serverErr(c, err)
+		return
+	}
+	if cred == nil {
+		fail(c, 404, "凭据不存在")
+		return
+	}
+
+	var in credentialInput
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badRequest(c, "请求格式不正确："+err.Error())
+		return
+	}
+	if err := in.apply(cred, false); err != nil {
+		badRequest(c, err.Error())
+		return
+	}
+	if err := s.store.SaveAccessCredential(cred); err != nil {
+		serverErr(c, err)
+		return
+	}
+	if err := s.gate.ReloadCredentials(); err != nil {
+		s.log.Error("重载访问凭据失败", "err", err)
+	}
+
+	_ = s.store.AddEvent(&model.Event{
+		Category: model.EvtAccess,
+		IP:       c.ClientIP(),
+		Detail:   "修改访问凭据：" + describeCredential(cred),
+		Actor:    s.currentUser(c),
+	})
+	ok(c, buildCredentialView(*cred, 0))
 }
 
-// handleListAccessSessions 返回已认证的 IP 列表。
+// handleDeleteCredential 删除一条凭据，并撤销它开过的门。
+func (s *Server) handleDeleteCredential(c *gin.Context) {
+	if s.gate == nil {
+		fail(c, 503, "访问认证模块未初始化")
+		return
+	}
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		badRequest(c, "凭据 ID 不合法")
+		return
+	}
+
+	cred, err := s.store.AccessCredential(uint(id))
+	if err != nil {
+		serverErr(c, err)
+		return
+	}
+	if cred == nil {
+		fail(c, 404, "凭据不存在")
+		return
+	}
+
+	if _, err := s.store.DeleteAccessCredential(uint(id)); err != nil {
+		serverErr(c, err)
+		return
+	}
+	// 撤销这条凭据授予的全部会话。不做这一步的表现是"删了凭据，
+	// 之前认证过的人还能继续进" —— 那是安全方向上的漏洞。
+	revoked, err := s.store.DeleteAccessSessionsByCred(uint(id))
+	if err != nil {
+		s.log.Warn("撤销凭据对应会话失败", "cred", id, "err", err)
+	}
+	if err := s.gate.ReloadCredentials(); err != nil {
+		s.log.Error("重载访问凭据失败", "err", err)
+	}
+
+	_ = s.store.AddEvent(&model.Event{
+		Category: model.EvtAccess,
+		IP:       c.ClientIP(),
+		Detail:   fmt.Sprintf("删除访问凭据：%s（撤销 %d 个会话）", describeCredential(cred), revoked),
+		Actor:    s.currentUser(c),
+	})
+	ok(c, gin.H{"removed": revoked})
+}
+
+// handleListAccessSessions 返回已认证的来源列表。
 func (s *Server) handleListAccessSessions(c *gin.Context) {
 	if s.gate == nil {
 		fail(c, 503, "访问认证模块未初始化")
@@ -305,13 +407,25 @@ func (s *Server) handleListAccessSessions(c *gin.Context) {
 	}
 	rows := s.gate.Sessions()
 	now := time.Now()
+
+	// 把 cred_id 翻成凭据名，界面上才看得懂"这份授权是哪条凭据给的"。
+	names := make(map[uint]string)
+	for _, cr := range s.gate.Credentials() {
+		names[cr.ID] = credentialName(&cr)
+	}
+
 	type item struct {
 		model.AccessSession
-		Remaining string `json:"remaining"`
+		Remaining      string `json:"remaining"`
+		CredentialName string `json:"credential_name"`
 	}
 	out := make([]item, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, item{AccessSession: r, Remaining: authgate.RemainingLabel(&r, now)})
+		out = append(out, item{
+			AccessSession:  r,
+			Remaining:      authgate.RemainingLabel(&r, now),
+			CredentialName: names[r.CredID],
+		})
 	}
 	ok(c, gin.H{
 		"items": out,
@@ -362,29 +476,61 @@ func (s *Server) handleRevokeAccessSessions(c *gin.Context) {
 	ok(c, gin.H{"removed": n})
 }
 
-// describeAccessState 把一次配置变更压成一句话，写进审计日志。
+// ---- 文案 ----
+
+// credentialName 是凭据的人类可读名字：优先备注名，没有就用「类型 #ID」。
+func credentialName(c *model.AccessCredential) string {
+	if c == nil {
+		return "—"
+	}
+	if n := strings.TrimSpace(c.Name); n != "" {
+		return n
+	}
+	if c.Type == model.CredUser && c.Username != "" {
+		return c.Username
+	}
+	return "凭据 " + strconv.FormatUint(uint64(c.ID), 10)
+}
+
+// describeCredential 把一条凭据压成一句话，写进审计日志。
+func describeCredential(c *model.AccessCredential) string {
+	if c == nil {
+		return "—"
+	}
+	kind := "访问码"
+	if c.Type == model.CredUser {
+		kind = "账号 " + c.Username
+	}
+	return fmt.Sprintf("%s（%s，范围 %s，有效期 %s）",
+		credentialName(c), kind, authgate.ScopeLabel(c), authgate.DurationLabel(c.DurationHours))
+}
+
+// describeAccessState 把一次全局参数变更压成一句话。
 func describeAccessState(cfg config.AccessConfig) string {
 	if !cfg.Enabled {
 		return "已关闭"
 	}
-	return fmt.Sprintf("已开启，方式 %s，范围 %s，有效期 %s",
-		cfg.Mode, describeAccessScope(cfg), authgate.DurationLabel(cfg.DurationHours))
+	return fmt.Sprintf("已开启，认证页 %s，失败 %d 次/%d 秒封 %d 小时",
+		cfg.PortalListen, cfg.FailThreshold, cfg.FailWindowSeconds, cfg.BanHours)
 }
 
-// describeAccessScope 把「保护哪些对象」压成一句人话，写进审计日志。
-func describeAccessScope(cfg config.AccessConfig) string {
-	if cfg.ProtectAll {
-		return "全部隧道"
+// normalizeStrings 去空、去重并保持顺序。大小写不动（代理名区分大小写）。
+func normalizeStrings(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
 	}
-	parts := make([]string, 0, 2)
-	if len(cfg.Ports) > 0 {
-		parts = append(parts, "端口 "+cfg.Ports.String())
+	if len(out) == 0 {
+		return nil
 	}
-	if len(cfg.Proxies) > 0 {
-		parts = append(parts, "代理 "+strings.Join(cfg.Proxies, "/"))
-	}
-	if len(parts) == 0 {
-		return "（未指定）"
-	}
-	return strings.Join(parts, " + ")
+	return out
 }

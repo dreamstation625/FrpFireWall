@@ -213,6 +213,15 @@ func run(dataDir, listenOverride string) error {
 	}
 
 	// ---- 访问认证 ----
+	// 先把旧版「单份访问码 + 一套全局范围」搬进凭据表，再构造 Gate。
+	// 顺序不能反：Gate.Load 读的是凭据表，迁移放在它后面会让首次启动
+	// 看到"零条凭据"，门户直接变成"没有可用凭据"。
+	if err := st.MigrateLegacyAccessCredential(); err != nil {
+		// 迁移失败不该让进程起不来（最坏是管理员去界面重配一次），
+		// 但必须报出来 —— 否则会表现成"升级完访问码没了"，无从查起。
+		logger.Error("迁移旧版访问认证配置失败，请到面板重新配置凭据", "err", err)
+	}
+
 	// gate 依赖 guard 来写事件与触发封禁，guard 不依赖 gate —— 单向。
 	gate := authgate.New(st, cfg.Access, mgr, logger)
 	if err := gate.Load(); err != nil {
@@ -220,12 +229,30 @@ func run(dataDir, listenOverride string) error {
 		logger.Warn("恢复访问认证会话失败，本次启动视为无人认证", "err", err)
 	}
 	if cfg.Access.Enabled {
+		creds := gate.Credentials()
+		var codeN, userN int
+		for _, c := range creds {
+			if !c.Enabled {
+				continue
+			}
+			switch c.Type {
+			case model.CredCode:
+				codeN++
+			case model.CredUser:
+				userN++
+			}
+		}
 		logger.Info("访问认证已启用",
-			"mode", cfg.Access.Mode,
-			"ports", cfg.Access.Ports.String(),
-			"duration_hours", cfg.Access.DurationHours,
+			"credentials", len(creds),
+			"code", codeN,
+			"user", userN,
 			"portal", cfg.Access.PortalListen,
 		)
+		if codeN == 0 && userN == 0 {
+			// 开着闸门却没有钥匙：所有受保护连接都会被拒，且访客看到的是
+			// "管理员尚未配置可用的访问凭据"。这条日志是给管理员的第一线索。
+			logger.Warn("访问认证已开启但没有可用的启用凭据，受保护连接将全部被拒")
+		}
 	} else {
 		logger.Info("访问认证未启用")
 	}

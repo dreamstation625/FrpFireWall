@@ -221,9 +221,16 @@ func (s *Server) Routes() http.Handler {
 		// 那份配置会被设置页整体提交一次，把凭据一起放进去意味着任何一次
 		// "改监听地址"的保存都会顺带把密码哈希写一遍 —— 前端拿到的哈希是空的
 		// （json:"-"），于是保存完认证就被清掉了。这个坑在别的项目里踩过。
+		// 全局参数（开关 / 认证页监听 / 失败策略）
 		auth.GET("/access", s.handleGetAccess)
 		auth.PUT("/access", s.handleUpdateAccess)
-		auth.PUT("/access/credential", s.handleUpdateAccessCredential)
+		// 凭据是独立资源：一条凭据自带适用范围与有效期。
+		// 分成 /access/credentials 而不是继续用 PUT /access/credential：
+		// 一请求改一条，删除/停用/排序都有明确落点。
+		auth.GET("/access/credentials", s.handleListCredentials)
+		auth.POST("/access/credentials", s.handleCreateCredential)
+		auth.PUT("/access/credentials/:id", s.handleUpdateCredential)
+		auth.DELETE("/access/credentials/:id", s.handleDeleteCredential)
 		auth.GET("/access/sessions", s.handleListAccessSessions)
 		auth.POST("/access/sessions/revoke", s.handleRevokeAccessSessions)
 	}
