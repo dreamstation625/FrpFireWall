@@ -459,14 +459,34 @@ func (s *Server) handleListAccessSessions(c *gin.Context) {
 		model.AccessSession
 		Remaining      string `json:"remaining"`
 		CredentialName string `json:"credential_name"`
+		// Country / Province 是属地展示。放在这里由后端解析，而不是让前端
+		// 再发一轮查询：一屏几十条来源，逐条查属地会多打几十次接口。
+		//
+		// 取不到时留空字符串，前端渲染成 "—"。不写"未知"——那和"没加载库"
+		// 混在一起，反而看不出是哪边的问题。
+		Country  string `json:"country"`
+		Province string `json:"province"`
 	}
 	out := make([]item, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, item{
+		it := item{
 			AccessSession:  r,
 			Remaining:      authgate.RemainingLabel(&r, now),
 			CredentialName: names[r.CredID],
-		})
+		}
+		// 属地拿不到就让两个字段留空，绝不让它影响列表本身 ——
+		// 认证状态比"这个 IP 在哪"重要得多，查属地失败不该让整页 500。
+		if s.geo != nil {
+			if info := s.geo.LookupString(r.IP); info != nil {
+				it.Country = info.CountryName
+				it.Province = info.Province
+				// 城市能补上就带上：省内重名的地方多，省市一起看更有用。
+				if it.Province == "" {
+					it.Province = info.City
+				}
+			}
+		}
+		out = append(out, it)
 	}
 	ok(c, gin.H{
 		"items": out,

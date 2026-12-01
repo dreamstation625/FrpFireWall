@@ -34,7 +34,7 @@
     <div class="page-card panel">
       <div class="panel-head">
         <span class="section-title">认证设置</span>
-        <el-button size="small" :loading="loading" @click="load">刷新</el-button>
+        <el-button :loading="loading" @click="load">刷新</el-button>
       </div>
 
       <!-- 表单结构照其它页的约定：单位用 .unit 紧贴控件，说明用 .hint 独立成行。
@@ -120,7 +120,7 @@
           凭据
           <el-tag size="small" style="margin-left: 8px">{{ enabledCount }} / {{ credentials.length }}</el-tag>
         </span>
-        <el-button type="primary" size="small" @click="openCreate">新增凭据</el-button>
+        <el-button type="primary" @click="openCreate">新增凭据</el-button>
       </div>
 
       <el-alert
@@ -271,8 +271,8 @@
           <el-tag size="small" type="info" style="margin-left: 8px">{{ stats.sources }}</el-tag>
         </span>
         <div class="head-actions">
-          <el-button size="small" :disabled="!sessions.length" @click="revokeAll">全部下线</el-button>
-          <el-button size="small" :loading="loadingSessions" @click="loadSessions">刷新</el-button>
+          <el-button :disabled="!sessions.length" @click="revokeAll">全部下线</el-button>
+          <el-button :loading="loadingSessions" @click="loadSessions">刷新</el-button>
         </div>
       </div>
 
@@ -291,7 +291,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="凭据" width="160">
+        <el-table-column label="凭据" min-width="150">
           <template #default="{ row }">
             <span v-if="row.credential_name">{{ row.credential_name }}</span>
             <span v-else class="dash">—</span>
@@ -306,9 +306,14 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="属地" min-width="130">
+        <!-- 属地固定 160px：内容最多"中国 内蒙古"这种，弹性列会让它撑到
+             300px 以上而凭据名反而被挤。 -->
+        <el-table-column label="属地" width="160">
           <template #default="{ row }">
-            {{ [row.country, row.province].filter(Boolean).join(' ') || '—' }}
+            <span v-if="row.country || row.province">
+              {{ [row.country, row.province].filter(Boolean).join(' ') }}
+            </span>
+            <span v-else class="dash">—</span>
           </template>
         </el-table-column>
 
@@ -350,11 +355,11 @@
         </el-form-item>
 
         <el-form-item label="名称">
-          <el-input v-model="dlg.name" size="small" placeholder="如：运维、客户A" />
+          <el-input v-model="dlg.name" placeholder="如：运维、客户A" />
         </el-form-item>
 
         <el-form-item v-if="dlg.type === 'user'" label="用户名">
-          <el-input v-model="dlg.username" size="small" placeholder="访客登录用的用户名" />
+          <el-input v-model="dlg.username" placeholder="访客登录用的用户名" />
         </el-form-item>
 
         <el-form-item :label="dlg.type === 'user' ? '密码' : '访问码'">
@@ -362,8 +367,7 @@
             v-model="dlg.secret"
             type="password"
             show-password
-            size="small"
-            autocomplete="new-password"
+                        autocomplete="new-password"
             :placeholder="dlg.secretSet ? '已设置，留空则不修改' : dlg.type === 'user' ? '至少 6 个字符' : '至少 4 个字符'"
           />
         </el-form-item>
@@ -382,19 +386,17 @@
                 v-for="(p, i) in dlg.ports"
                 :key="'p' + p + i"
                 closable
-                size="small"
-                @close="dlg.ports.splice(i, 1)"
+                                @close="dlg.ports.splice(i, 1)"
               >
                 {{ p }}
               </el-tag>
               <el-input
                 v-model="dlg.portDraft"
-                size="small"
-                class="w-200"
+                                class="w-200"
                 placeholder="8080 或 9000-9100"
                 @keyup.enter="addPort"
               />
-              <el-button size="small" @click="addPort">添加</el-button>
+              <el-button @click="addPort">添加</el-button>
             </div>
           </el-form-item>
 
@@ -404,16 +406,14 @@
                 v-for="(n, i) in dlg.proxies"
                 :key="'n' + n + i"
                 closable
-                size="small"
-                type="warning"
+                                type="warning"
                 @close="dlg.proxies.splice(i, 1)"
               >
                 {{ n }}
               </el-tag>
               <el-select
                 v-model="dlg.proxyDraft"
-                size="small"
-                class="w-200"
+                                class="w-200"
                 filterable
                 allow-create
                 default-first-option
@@ -426,7 +426,7 @@
         </template>
 
         <el-form-item label="有效期">
-          <el-select v-model="dlg.duration_hours" size="small" class="w-200">
+          <el-select v-model="dlg.duration_hours" class="w-200">
             <el-option v-for="p in presets" :key="p.key" :label="p.label" :value="p.hours" />
           </el-select>
         </el-form-item>
@@ -437,8 +437,8 @@
       </el-form>
 
       <template #footer>
-        <el-button size="small" @click="dlg.open = false">取消</el-button>
-        <el-button type="primary" size="small" :loading="dlg.saving" @click="submit">
+        <el-button @click="dlg.open = false">取消</el-button>
+        <el-button type="primary" :loading="dlg.saving" @click="submit">
           保存
         </el-button>
       </template>
@@ -1036,8 +1036,14 @@ onMounted(async () => {
   color: var(--text-tertiary);
 }
 
+/* 用 inline-flex 而不是 inline-block：inline-block 在 td 里按基线对齐，
+   和同一行里的「—」「7 天」这类文字会错开几个像素 ——
+   截图里"方式"列的标签看着比别列高一点就是这个原因。
+   显式设 vertical-align: middle 让它在行内与相邻文字居中对齐。 */
 .type-chip {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
   padding: 1px 7px;
   border-radius: var(--r-sm);
   font-size: var(--fs-xs);

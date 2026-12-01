@@ -702,3 +702,121 @@ func httpStatus(t *testing.T, url string) int {
 	defer func() { _ = resp.Body.Close() }()
 	return resp.StatusCode
 }
+
+// 已认证来源要带属地。
+//
+// 这条补的是一个"前端有列、后端从不返回"的缺陷：界面上的「属地」列一直在，
+// 渲染逻辑也在（row.country / row.province），但接口从来没给过这两个字段，
+// 所以永远显示 "—"。光看前端代码完全正常，光看后端代码也正常 ——
+// 只有把两边对着看才发现中间断了。
+func TestListAccessSessionsIncludesGeo(t *testing.T) {
+	h := newHarness(t)
+	acfg := h.srv.cfg.Access
+	acfg.Enabled = true
+	acfg.PortalListen = freeLoopbackAddr(t)
+	acfg.FailThreshold = 10
+
+	gate := authgate.New(h.srv.store, acfg, h.srv.guard, nil)
+	if err := gate.Load(); err != nil {
+		t.Fatal(err)
+	}
+	mgr := portal.NewManager(gate, nil)
+	t.Cleanup(mgr.Stop)
+	h.srv.SetAccessGate(gate, mgr)
+
+	// 造一条凭据并让某个来源通过认证。
+	createCred(t, h, map[string]any{
+		"name": "运维通道", "type": "code", "secret": "secret1",
+		"scope": "all", "duration_hours": 168,
+	})
+	cred := gate.Credentials()[0]
+	addr := netip.MustParseAddr("60.179.57.215")
+	if _, err := gate.Grant(addr, &cred, "web", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	code, r := h.call("GET", "/api/v1/access/sessions", nil)
+	if code != 200 {
+		t.Fatalf("列表应 200，实际 %d %s", code, r.Error)
+	}
+
+	var body struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(r.Data, &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Items) != 1 {
+		t.Fatalf("应有 1 条来源，实际 %d", len(body.Items))
+	}
+	row := body.Items[0]
+
+	// **关键断言：这两个键必须存在**，即使值是空字符串。
+	// 键缺失会让前端拿到 undefined，与"解析不出属地"混在一起；
+	// 明确给空串，前端才好区分"没这个字段（代码 bug）"和"查不到（数据问题）"。
+	if _, ok := row["country"]; !ok {
+		t.Error("响应里缺 country 字段 —— 前端的属地列会一直显示破折号")
+	}
+	if _, ok := row["province"]; !ok {
+		t.Error("响应里缺 province 字段")
+	}
+
+	// 本 harness 的 geoip 是空目录（没有库文件），所以属地解析不出来。
+	// 这时必须是空串而不是报错 —— 查不到属地不该让整个列表 500：
+	// 认证状态比"这个 IP 在哪"重要得多。
+	if got := row["country"]; got != "" {
+		t.Errorf("无库文件时 country 应为空串，实际 %v", got)
+	}
+	if got := row["province"]; got != "" {
+		t.Errorf("无库文件时 province 应为空串，实际 %v", got)
+	}
+}
+
+// 内网来源的属地要显示「内网」，而不是空破折号。
+//
+// geoip.Lookup 对回环/内网/链路本地地址直接返回 CountryName="内网"（不查库）。
+// 这条路径**不需要库文件就能测**，而它恰好是最常见的场景：
+// 管理员自己在局域网里试认证，列表里应该看到「内网」而不是一片 "—"。
+func TestListAccessSessionsShowsIntranetGeo(t *testing.T) {
+	h := newHarness(t)
+	acfg := h.srv.cfg.Access
+	acfg.Enabled = true
+	acfg.PortalListen = freeLoopbackAddr(t)
+	acfg.FailThreshold = 10
+
+	gate := authgate.New(h.srv.store, acfg, h.srv.guard, nil)
+	if err := gate.Load(); err != nil {
+		t.Fatal(err)
+	}
+	mgr := portal.NewManager(gate, nil)
+	t.Cleanup(mgr.Stop)
+	h.srv.SetAccessGate(gate, mgr)
+
+	createCred(t, h, map[string]any{
+		"name": "运维通道", "type": "code", "secret": "secret1",
+		"scope": "all", "duration_hours": 168,
+	})
+	cred := gate.Credentials()[0]
+	// 10.x 是私有地址，Lookup 会直接给「内网」。
+	addr := netip.MustParseAddr("10.0.0.8")
+	if _, err := gate.Grant(addr, &cred, "web", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	code, r := h.call("GET", "/api/v1/access/sessions", nil)
+	if code != 200 {
+		t.Fatalf("列表应 200，实际 %d", code)
+	}
+	var body struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(r.Data, &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Items) != 1 {
+		t.Fatalf("应有 1 条来源，实际 %d", len(body.Items))
+	}
+	if got := body.Items[0]["country"]; got != "内网" {
+		t.Errorf("内网来源的 country 应为「内网」，实际 %v", got)
+	}
+}
