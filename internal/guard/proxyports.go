@@ -38,13 +38,17 @@ func (m *Manager) RegisterProxyPort(user, runID, name, kind string, port int, gr
 	}
 
 	v := ProxyPortView{User: user, RunID: runID, ProxyName: name, ProxyType: kind}
+	// remote_port 对 tcp **和 udp** 都有效（frp 的 msg.NewProxy 上就这么标注的），
+	// 所以 udp 也走这条路。http / https / stcp / xtcp 等确实没有这个概念 ——
+	// 它们靠域名或密钥区分，不存在"这条隧道独占一个端口"。
 	switch {
-	case kind != "tcp":
-		v.Problem = "仅支持固定端口的 TCP 代理"
+	case kind != "tcp" && kind != "udp":
+		v.Problem = "仅 tcp / udp 有固定远端端口"
 	case group != "":
-		v.Problem = "负载均衡组的实际监听端口无法由注册回调确认"
+		v.Problem = "负载均衡组的实际监听端口由 frps 在组内分配"
 	case port < 1 || port > 65535:
-		v.Problem = "未申报有效固定端口（随机端口不支持）"
+		// 客户端写 remote_port = 0 表示要随机端口，frps 会分配一个但我们看不到。
+		v.Problem = "客户端未指定固定端口（随机端口）"
 	default:
 		v.Port = port
 	}

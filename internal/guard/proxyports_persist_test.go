@@ -141,3 +141,54 @@ func TestLoadKeepsUnknownPorts(t *testing.T) {
 		t.Error("学不到端口的记录应保留原因，否则界面上只剩一个看不懂的空格")
 	}
 }
+
+// udp 也有固定远端端口。
+//
+// frp 的 msg.NewProxy 上 remote_port 的注释就是 `tcp and udp only`。
+// 曾经的实现只放 tcp 进来，udp 一律标成"学不到端口" —— 于是按端口配的
+// 保护对 UDP 隧道完全失效，而界面上只显示一个看不懂的"未知"。
+func TestRegisterUDPPort(t *testing.T) {
+	m := newTestManager(t)
+	if err := m.RegisterProxyPort("u1", "run-1", "dns", "udp", 5353, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.ResolveProxyPort("u1", "run-1", "dns", "udp"); got != 5353 {
+		t.Errorf("udp 应能学到 5353，实际 %d", got)
+	}
+}
+
+// 没有远端端口概念的代理类型仍然标成未知，并给出可读原因。
+func TestRegisterNonTCPUDPStaysUnknown(t *testing.T) {
+	cases := []struct{ kind, want string }{
+		{"http", "仅 tcp / udp 有固定远端端口"},
+		{"https", "仅 tcp / udp 有固定远端端口"},
+		{"stcp", "仅 tcp / udp 有固定远端端口"},
+	}
+	for _, c := range cases {
+		m := newTestManager(t)
+		_ = m.RegisterProxyPort("u1", "run-1", "p", c.kind, 0, "")
+		views := m.ProxyPortMappings()
+		if len(views) != 1 {
+			t.Fatalf("%s: 应有 1 条记录", c.kind)
+		}
+		if views[0].Port != 0 {
+			t.Errorf("%s: 不该有端口，实际 %d", c.kind, views[0].Port)
+		}
+		if views[0].Problem != c.want {
+			t.Errorf("%s: 原因应为 %q，实际 %q", c.kind, c.want, views[0].Problem)
+		}
+	}
+}
+
+// 客户端写 remote_port = 0 表示要随机端口：学不到，但要说清是"随机"而不是"没配"。
+func TestRegisterRandomPort(t *testing.T) {
+	m := newTestManager(t)
+	_ = m.RegisterProxyPort("u1", "run-1", "rnd", "tcp", 0, "")
+	views := m.ProxyPortMappings()
+	if len(views) != 1 || views[0].Port != 0 {
+		t.Fatal("随机端口应记录为 0")
+	}
+	if views[0].Problem != "客户端未指定固定端口（随机端口）" {
+		t.Errorf("原因不对: %q", views[0].Problem)
+	}
+}
