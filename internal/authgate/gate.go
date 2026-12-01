@@ -395,10 +395,32 @@ func (g *Gate) recordFailure(addr netip.Addr) (banned bool) {
 		fw = &failWindow{}
 		g.fails[ip] = fw
 	}
+	// 已持有有效授权的来源，不因"认证页填错"被封。
+	//
+	// 场景：访客已经认证过（授权还在有效期内），但用错了另一条凭据的码 ——
+	// 或者管理员自己在测试。让他由着自己的失败累加到封禁，等于
+	// "已经进来的人试错几次反而被踢出去"。
+	//
+	// 注意这里**不清空已有计数**：计数继续累积，只是不触发封禁。
+	// 这样一旦授权过期，历史失败仍然有效，不会变成"过期后还能白试几次"。
+	exempt := g.hasGrantLocked(addr, now)
 	n := fw.add(now, win)
 	threshold := cfg.FailThreshold
 	if threshold <= 0 {
 		threshold = config.DefaultAccessFailThreshold
+	}
+	// 只在**达到阈值那一刻**打日志：每次失败都打会把这个人的重试刷成噪音，
+	// 而"他是不是被豁免了"这件事一次就够说明。
+	if exempt && n >= threshold {
+		delete(g.fails, ip)
+		g.mu.Unlock()
+		g.log.Info("认证失败已达阈值但来源持有有效授权，跳过封禁",
+			"ip", ip, "fails", n)
+		return false
+	}
+	if exempt {
+		g.mu.Unlock()
+		return false
 	}
 	// 阈值只触发一次：达到时清零，否则后续每一次失败都会再封一次
 	// （封禁接口本身幂等，但事件日志会被刷成一串重复记录）。
@@ -567,6 +589,50 @@ func (g *Gate) RevokeAll() (int, error) {
 }
 
 // Sessions 返回当前全部会话的副本，按到期时间升序（永久排最后）。
+// hasGrantLocked 是 HasValidGrant 的内部版本。调用方持锁。
+func (g *Gate) hasGrantLocked(addr netip.Addr, now time.Time) bool {
+	if !g.cfg.Enabled {
+		return false
+	}
+	ip := addr.Unmap().String()
+	for _, s := range g.session {
+		if s.IP == ip && s.Active(now) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasValidGrant 判断这个来源当前是否持有**任意一条**有效授权。
+//
+// 用途单一：频控豁免。持有有效授权说明这个来源是"进来的自己人"，
+// 不该因为刷得太快被当成攻击者封掉。它**不参与**是否放行的判定
+// （那是 Check 的职责），也不等同于白名单 —— 黑名单、属地名单、
+// 细分规则命中即拦截对它一样生效。
+//
+// 只读：不创建会话、不刷新时间戳、不产生事件。
+func (g *Gate) HasValidGrant(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if !addr.IsValid() {
+		return false
+	}
+	ip := addr.String()
+	now := time.Now()
+
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if !g.cfg.Enabled {
+		return false
+	}
+	for _, s := range g.session {
+		if s.IP == ip && s.Active(now) {
+			return true
+		}
+	}
+	return false
+}
+
+// Sessions 返回全部会话的副本（不含哈希）。
 func (g *Gate) Sessions() []model.AccessSession {
 	g.mu.RLock()
 	out := make([]model.AccessSession, 0, len(g.session))

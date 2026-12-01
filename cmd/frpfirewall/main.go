@@ -228,6 +228,15 @@ func run(dataDir, listenOverride string) error {
 		// 读不到会话不该让进程起不来：最坏情况是所有人都要重新认证一次。
 		logger.Warn("恢复访问认证会话失败，本次启动视为无人认证", "err", err)
 	}
+
+	// 频控豁免：持有有效授权的来源不因频控被封。
+	//
+	// 用回调注入而不是让 guard 直接持有 gate —— authgate 已经 import 了 guard
+	// （失败封禁要调 BanAccess），反过来依赖就成环了。
+	//
+	// 只豁免频控。黑名单、属地名单、细分规则的「命中即拦截」对它照样生效：
+	// 那些是管理员明确的意图，不该被"认证过一次"绕过。
+	mgr.SetAuthExempt(gate.HasValidGrant)
 	if cfg.Access.Enabled {
 		creds := gate.Credentials()
 		var codeN, userN int

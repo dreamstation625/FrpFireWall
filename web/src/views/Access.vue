@@ -279,6 +279,14 @@
         </div>
       </div>
 
+      <!-- 说明这批 IP 在防火墙侧有豁免。不写出来的话，管理员只会看到
+           "某个 IP 的频控统计一直是 0"却不知道为什么 —— 豁免是个隐形行为，
+           必须显式告知，否则出问题无从排查。 -->
+      <div v-if="sessions.length" class="exempt-note">
+        <span class="exempt-dot" />
+        这些来源在授权有效期内不会被频控封禁；黑名单、属地名单与拦截规则对它们仍然生效。
+      </div>
+
       <div v-if="!sessions.length" class="empty-state compact">
         <div class="empty-title">还没有已授权的来源</div>
         <div class="empty-sub">
@@ -1129,6 +1137,29 @@ onMounted(async () => {
    外面包一层 span 承接 hover 即可。 */
 .save-wrap {
   display: inline-flex;
+}
+
+/* 豁免说明条：中性色，不用告警色 —— 这是"知会"不是"问题"。 */
+.exempt-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+}
+
+.exempt-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin-top: 7px;
+  border-radius: var(--r-full);
+  background: var(--c-brand-500);
 }
 
 .row-actions {

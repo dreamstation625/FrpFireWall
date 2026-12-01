@@ -121,6 +121,38 @@ func (m *Manager) triggerBan(
 	policy := m.policy
 	m.mu.RUnlock()
 
+	// 频控豁免：持有有效访问认证授权的来源，不因**频控**被封。
+	//
+	// 只对 SourceAuto 生效，这是刻意的：
+	//   · SourceAuto  —— 频控超阈值，是"这个来源刷得太快"的启发式判断；
+	//   · SourceGeoIP —— 命中国家/地区名单，是管理员明确说了"不许来"；
+	//   · SourceRule  —— 细分规则的"命中即拦截"，同样是明确意图。
+	// 后两者若也豁免，等于"认证一次就能绕过所有地域封锁与拦截规则"，
+	// 那与白名单无异，而白名单该由人显式加。
+	//
+	// 放在 prefix 计算之前：豁免了就不该继续走下面的记录与下发。
+	if source == model.SourceAuto {
+		m.mu.RLock()
+		exempt := m.authExemptLocked(addr)
+		m.mu.RUnlock()
+		if exempt {
+			// 写一条事件：否则"这个人怎么一直没被封"在日志里查不到任何痕迹。
+			m.pushEvent(&model.Event{
+				Category:  model.EvtObserved,
+				IP:        addr.String(),
+				User:      user,
+				ProxyName: proxy,
+				Country:   countryOf(geo),
+				Province:  provinceOf(geo),
+				Detail:    "该来源持有有效访问认证授权，跳过频控封禁：" + reason,
+				Actor:     "system",
+			})
+			m.log.Info("频控封禁已豁免（来源持有访问认证授权）",
+				"ip", addr.String(), "reason", reason)
+			return
+		}
+	}
+
 	prefix := m.banPrefix(addr, policy)
 	target := prefix.String()
 
@@ -589,4 +621,19 @@ func sourceLabel(s string) string {
 	default:
 		return s
 	}
+}
+
+// countryOf / provinceOf 从可能为 nil 的属地信息里取值。
+func countryOf(geo *geoip.Info) string {
+	if geo == nil {
+		return ""
+	}
+	return geo.Country
+}
+
+func provinceOf(geo *geoip.Info) string {
+	if geo == nil {
+		return ""
+	}
+	return geo.Province
 }

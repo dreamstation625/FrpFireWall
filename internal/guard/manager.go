@@ -205,8 +205,36 @@ type Manager struct {
 	lastSyncErr   string
 	lastSyncRules int
 
+	// authExempt 判断某个来源当前是否持有有效的访问认证授权。
+	//
+	// 由 authgate 在启动阶段注入（SetAuthExempt）。用回调而不是直接持有 *Gate，
+	// 是为了不引入 guard → authgate 的依赖：authgate 已经 import 了 guard
+	// （失败封禁要调 BanAccess），反过来依赖就成环了。
+	//
+	// 它**只用于频控豁免**，不参与白名单、也不影响黑名单/属地/规则判定 ——
+	// 见 triggerBan 里的说明。
+	authExempt func(netip.Addr) bool
+
 	eventCh chan *model.Event
 	applyCh chan struct{}
+}
+
+// SetAuthExempt 注入"该来源是否持有有效授权"的判定。
+//
+// 传 nil 等于不豁免（老行为）。启动阶段调用一次，运行期不改。
+func (m *Manager) SetAuthExempt(fn func(netip.Addr) bool) {
+	m.mu.Lock()
+	m.authExempt = fn
+	m.mu.Unlock()
+}
+
+// authExemptLocked 判断来源是否豁免频控封禁。调用方持读锁或无需加锁时直接调。
+func (m *Manager) authExemptLocked(addr netip.Addr) bool {
+	fn := m.authExempt
+	if fn == nil {
+		return false
+	}
+	return fn(addr)
 }
 
 // New 创建引擎。drv 可以为 nil —— 此时只做判定与展示，不往防火墙写规则。
