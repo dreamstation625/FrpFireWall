@@ -1,9 +1,11 @@
 package portal
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -292,5 +294,73 @@ func TestApplyRetriesWhenAddrTemporarilyBusy(t *testing.T) {
 	}
 	if running, got := m.Running(); !running || got != addr {
 		t.Errorf("应当监听 %s，实际 running=%v addr=%s", addr, running, got)
+	}
+}
+
+// 并发 Apply 不能互相踩：Manager 用一把锁串行化，这里压一下确认。
+//
+// 真实触发点不是"很多人同时点开关"（那几乎不可能），而是**保存配置**与
+// **进程退出时的 Stop** 撞在一起 —— 前者在 HTTP goroutine 里，
+// 后者在信号处理的 goroutine 里。
+func TestApplyIsConcurrencySafe(t *testing.T) {
+	m := newTestManager(t)
+	addrs := []string{freeAddr(t), freeAddr(t), freeAddr(t)}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			// 交替开关与换地址，让状态机走遍所有分支。
+			switch i % 4 {
+			case 0:
+				_, _ = m.Apply(true, addrs[i%len(addrs)])
+			case 1:
+				_, _ = m.Apply(false, addrs[i%len(addrs)])
+			case 2:
+				_, _ = m.Apply(true, addrs[(i+1)%len(addrs)])
+			default:
+				m.Running()
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	// 压完之后状态必须是自洽的：要么没监听，要么监听着一个合法地址。
+	running, addr := m.Running()
+	if running {
+		valid := false
+		for _, a := range addrs {
+			if a == addr {
+				valid = true
+			}
+		}
+		if !valid {
+			t.Errorf("监听地址 %s 不在预期集合内，状态可能被并发踩坏", addr)
+		}
+	}
+}
+
+// isAddrInUse 要认三种平台的错误写法。
+//
+// 不比较 syscall.EADDRINUSE 的具体值：Windows 与 Linux 的包装层不同。
+// 这里是纯字符串判定的单元测试，三个分支各来一次。
+func TestIsAddrInUse(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"linux", errors.New("listen tcp 127.0.0.1:7931: bind: address already in use"), true},
+		{"windows", errors.New("listen tcp 127.0.0.1:7931: bind: Only one usage of each socket address"), true},
+		{"裸 errno", errors.New("EADDRINUSE"), true},
+		{"权限不足（不该重试）", errors.New("listen tcp :80: bind: permission denied"), false},
+		{"地址格式错（不该重试）", errors.New("listen tcp: address bad: missing port in address"), false},
+	}
+	for _, c := range cases {
+		if got := isAddrInUse(c.err); got != c.want {
+			t.Errorf("%s: isAddrInUse(%v) = %v，期望 %v", c.name, c.err, got, c.want)
+		}
 	}
 }

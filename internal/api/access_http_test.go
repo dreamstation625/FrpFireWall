@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dreamstation625/FrpFireWall/internal/authgate"
+	"github.com/dreamstation625/FrpFireWall/internal/config"
 	"github.com/dreamstation625/FrpFireWall/internal/portal"
 )
 
@@ -592,6 +593,89 @@ func TestUpdateAccessRollsBackWhenPortalFails(t *testing.T) {
 	// 而访客打不开认证页 —— 所有人被挡在门外且无法自救。
 	if gate.Config().Enabled {
 		t.Error("监听失败后不该把总开关留在「已启用」")
+	}
+
+	// **库里也必须回滚**。只验内存是不够的：写库发生在前，监听失败在后，
+	// 不撤回去的话，重启时读到的仍是一个"启用但起不来"的配置，
+	// 于是每次启动都失败一次，而界面上还显示着已启用。
+	//
+	// 这条断言之前是缺的 —— 实现本身是对的（探针验过），但没测到就等于没保证。
+	after, err := h.srv.store.AllSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := after[config.KeyAccessEnabled]; got == "true" {
+		t.Errorf("库里仍留着 %s=%q，回滚没生效", config.KeyAccessEnabled, got)
+	}
+}
+
+// 部分字段更新时，没传的字段要保留（这是指针接收的初衷）。
+//
+// 这条补的是一个具体的历史坑：值类型接收时"只改备注"的请求会把
+// fail_threshold 绑成 0，一保存就把失败窗口清零。
+func TestUpdateAccessKeepsUnsentFields(t *testing.T) {
+	h, gate := accessHarness(t)
+	createCred(t, h, map[string]any{
+		"name": "web", "type": "code", "secret": "secret1", "ports": []string{"8080"},
+	})
+	// 先设一组明确的值。
+	if code, r := h.call("PUT", "/api/v1/access", map[string]any{
+		"fail_window_seconds": 300,
+		"fail_threshold":      9,
+		"ban_hours":           3,
+	}); code != 200 {
+		t.Fatalf("首次保存失败: %d %s", code, r.Error)
+	}
+
+	// 只改一个字段，其余不该被清零。
+	if code, r := h.call("PUT", "/api/v1/access", map[string]any{
+		"fail_threshold": 4,
+	}); code != 200 {
+		t.Fatalf("部分更新失败: %d %s", code, r.Error)
+	}
+
+	got := gate.Config()
+	if got.FailWindowSeconds != 300 {
+		t.Errorf("未提交的 fail_window_seconds 应保持 300，实际 %d", got.FailWindowSeconds)
+	}
+	if got.BanHours != 3 {
+		t.Errorf("未提交的 ban_hours 应保持 3，实际 %d", got.BanHours)
+	}
+	if got.FailThreshold != 4 {
+		t.Errorf("提交的 fail_threshold 应为 4，实际 %d", got.FailThreshold)
+	}
+}
+
+// 非法参数的处理契约：**会让防护变松的那种组合报错，其余回落到默认值**。
+//
+// 这条是在读 normalizeAccess 的注释时改的：原来我以为"负阈值"该被拒绝，
+// 但它的规矩是"缺失或 <=0 就回落默认值"，只有 BanHours < 0 才报错。
+// 测试跟着真实契约走，不跟着我的直觉走 —— 否则会逼着实现去迁就一个错误假设。
+func TestUpdateAccessNormalizesAndRejects(t *testing.T) {
+	h, gate := accessHarness(t)
+
+	// 负的失败阈值：回落默认值（5），请求成功。
+	if code, r := h.call("PUT", "/api/v1/access", map[string]any{
+		"fail_threshold": -1,
+	}); code != 200 {
+		t.Fatalf("负阈值应当回落而不是报错: %d %s", code, r.Error)
+	}
+	if got := gate.Config().FailThreshold; got != config.DefaultAccessFailThreshold {
+		t.Errorf("负阈值应回落为 %d，实际 %d", config.DefaultAccessFailThreshold, got)
+	}
+
+	// 负的封禁时长：必须报错。静默放过会得到一个"负数小时"的封禁，
+	// 语义上等同于立刻解封 —— 防护被悄悄关掉了。
+	before := gate.Config()
+	if code, r := h.call("PUT", "/api/v1/access", map[string]any{
+		"ban_hours": -1,
+	}); code == 200 {
+		t.Error("负的封禁时长必须被拒绝")
+	} else if r.Error == "" {
+		t.Error("拒绝时要给出可读原因")
+	}
+	if gate.Config() != before {
+		t.Error("被拒绝的请求不该改动任何配置")
 	}
 }
 
