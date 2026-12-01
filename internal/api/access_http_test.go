@@ -370,23 +370,23 @@ func TestRevokeSessionsEndpoint(t *testing.T) {
 		}
 	}
 
-	// 单个下线
+	// 单个撤销
 	if code, r := h.call("POST", "/api/v1/access/sessions/revoke", map[string]any{
 		"ips": []string{"198.51.100.3"},
 	}); code != 200 {
-		t.Fatalf("单条下线失败: %d %s", code, r.Error)
+		t.Fatalf("单条撤销失败: %d %s", code, r.Error)
 	}
 	if st := gate.Stats(); st.Sources != 1 {
-		t.Fatalf("下线一个后应剩 1 个来源，实际 %d", st.Sources)
+		t.Fatalf("撤销一个后应剩 1 个来源，实际 %d", st.Sources)
 	}
 
-	// 全部下线
+	// 全部撤销
 	code, r := h.call("POST", "/api/v1/access/sessions/revoke", map[string]any{"all": true})
 	if code != 200 {
-		t.Fatalf("全部下线失败: %d %s", code, r.Error)
+		t.Fatalf("全部撤销失败: %d %s", code, r.Error)
 	}
 	if st := gate.Stats(); st.Sources != 0 {
-		t.Errorf("全部下线后应为 0，实际 %d", st.Sources)
+		t.Errorf("全部撤销后应为 0，实际 %d", st.Sources)
 	}
 }
 

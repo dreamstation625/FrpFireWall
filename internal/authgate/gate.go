@@ -503,7 +503,8 @@ func (g *Gate) Grant(addr netip.Addr, cred *model.AccessCredential, user, countr
 	return s, nil
 }
 
-// Revoke 解除某个 IP 的**全部**认证。界面上的"强制下线"与过期清理都走这里。
+// Revoke 解除某个 IP 的**全部**认证（即撤销它的白名单授权）。
+// 界面上叫「撤销」，与过期清理走同一条路径。
 func (g *Gate) Revoke(ip string) error {
 	ip = strings.TrimSpace(ip)
 	if ip == "" {

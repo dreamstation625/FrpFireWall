@@ -15,7 +15,7 @@
       <div class="ov-metrics">
         <div class="ov-metric">
           <div class="ov-num">{{ stats.sources }}</div>
-          <div class="ov-label">已认证来源</div>
+          <div class="ov-label">已授权来源</div>
         </div>
         <div class="ov-divider" />
         <div class="ov-metric">
@@ -206,7 +206,10 @@
 
         <el-table-column prop="duration_label" label="有效期" width="90" />
 
-        <el-table-column label="在线" width="70" align="right">
+        <!-- 这一列本来叫「在线」，容易让人以为是在线连接数。
+             实际含义是"有多少个来源凭这条凭据通过了认证、且授权还在有效期内"，
+             也就是这条凭据的白名单里现在有几个 IP。 -->
+        <el-table-column label="已授权" width="78" align="right">
           <template #default="{ row }">
             <span :class="['online-num', { zero: !row.active_sessions }]">
               {{ row.active_sessions }}
@@ -263,23 +266,24 @@
       </div>
     </div>
 
-    <!-- 已认证来源 -->
+    <!-- 已授权来源（白名单条目） -->
     <div class="page-card panel mt">
       <div class="panel-head">
         <span class="section-title">
-          已认证来源
+          已授权来源
           <el-tag size="small" type="info" style="margin-left: 8px">{{ stats.sources }}</el-tag>
         </span>
         <div class="head-actions">
-          <el-button :disabled="!sessions.length" @click="revokeAll">全部下线</el-button>
+          <el-button :disabled="!sessions.length" @click="revokeAll">全部撤销</el-button>
           <el-button :loading="loadingSessions" @click="loadSessions">刷新</el-button>
         </div>
       </div>
 
       <div v-if="!sessions.length" class="empty-state compact">
-        <div class="empty-title">还没有来源通过认证</div>
+        <div class="empty-title">还没有已授权的来源</div>
         <div class="empty-sub">
-          访客在认证页通过验证后会出现在这里，可按 IP 单独下线。
+          访客在认证页通过验证后会出现在这里。授权在有效期内一直有效，
+          不需要访客保持"在线"。
         </div>
       </div>
 
@@ -332,7 +336,7 @@
 
         <el-table-column label="" width="72" align="right">
           <template #default="{ row }">
-            <el-button link type="danger" @click="revokeOne(row.ip)">下线</el-button>
+            <el-button link type="danger" @click="revokeOne(row.ip)">撤销</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -726,7 +730,7 @@ async function toggleEnabled(row: CredentialRow) {
 async function removeCredential(row: CredentialRow) {
   try {
     await ElMessageBox.confirm(
-      `删除「${row.name || '凭据 ' + row.id}」？用它认证过的来源会一并下线。`,
+      `删除「${row.name || '凭据 ' + row.id}」？用它认证过的来源会一并失去授权。`,
       '删除凭据',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
     )
@@ -771,7 +775,7 @@ async function loadSessions() {
 async function revokeOne(ip: string) {
   try {
     await api.revokeAccessSessions({ ips: [ip] })
-    ElMessage.success('已下线 ' + ip)
+    ElMessage.success('已撤销 ' + ip + ' 的授权')
     await loadSessions()
   } catch {
     /* 拦截器已提示 */
@@ -780,11 +784,15 @@ async function revokeOne(ip: string) {
 
 async function revokeAll() {
   try {
-    await ElMessageBox.confirm('清空后所有来源都需要重新认证，确定继续？', '全部下线', {
-      type: 'warning',
-      confirmButtonText: '全部下线',
-      cancelButtonText: '取消',
-    })
+    await ElMessageBox.confirm(
+      '撤销后所有来源都需要重新在认证页验证一次，确定继续？',
+      '全部撤销',
+      {
+        type: 'warning',
+        confirmButtonText: '全部撤销',
+        cancelButtonText: '取消',
+      }
+    )
   } catch {
     return
   }

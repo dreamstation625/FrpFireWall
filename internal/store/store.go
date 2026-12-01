@@ -820,7 +820,7 @@ func (s *Store) AccessSessions() ([]model.AccessSession, error) {
 
 // DeleteAccessSession 按 IP 解除该地址的**全部**会话。
 //
-// 界面上的"下线"就是这个语义：把这个人赶出去，而不是"只收回他某一份权限"
+// 界面上的「撤销」就是这个语义：收回这个来源的全部授权，而不是"只收回他某一份权限"
 // —— 后者在列表里以 IP 为行、看不出有几种权限，做成分条删除只会让人误操作。
 func (s *Store) DeleteAccessSession(ip string) (int64, error) {
 	tx := s.db.Where("ip = ?", ip).Delete(&model.AccessSession{})

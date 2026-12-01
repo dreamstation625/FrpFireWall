@@ -582,12 +582,12 @@ func TestRevokeRemovesAllSessionsForIP(t *testing.T) {
 	g.Authenticate(addr, MethodCode, "aaa", "", "")
 	g.Authenticate(addr, MethodCode, "bbb", "", "")
 
-	// "下线"是把这个人赶出去，两份授权一起收回。
+	// 「撤销」是把这个来源赶出去，两份授权一起收回。
 	if err := g.Revoke(addr.String()); err != nil {
 		t.Fatal(err)
 	}
 	if len(g.SessionForIP(addr.String())) != 0 {
-		t.Error("下线后不应还剩任何会话")
+		t.Error("撤销后不应还剩任何授权")
 	}
 	if _, allow, _ := g.Check(addr, 8080, ""); allow {
 		t.Error("解除认证后不应再放行")

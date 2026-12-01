@@ -170,7 +170,11 @@ type credentialView struct {
 	DurationLabel string `json:"duration_label"`
 	// PortList 是 ports 的数组形态，供前端按项编辑（端口是区间，不适合塞进一格）。
 	PortList []string `json:"port_list"`
-	// ActiveSessions 是当前用这条凭据通过的来源数，界面上能看出"谁在用"。
+	// ActiveSessions 是**凭这条凭据拿到授权、且授权仍在有效期内**的来源数。
+	//
+	// 它不是一个"在线连接数"：访客认证一次之后可能几天不再连，
+	// 但那条授权一直有效。字段名沿用 active_sessions 是历史原因
+	// （JSON 契约不便改），界面上叫「已授权」才是准确的说法。
 	ActiveSessions int `json:"active_sessions"`
 }
 
@@ -502,7 +506,7 @@ func (s *Server) handleRevokeAccessSessions(c *gin.Context) {
 	}
 	var in struct {
 		IPs []string `json:"ips"`
-		// All 为 true 时清空全部（界面上是"全部下线"）。
+		// All 为 true 时清空全部（界面上是"全部撤销"）。
 		All bool `json:"all"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
@@ -524,9 +528,12 @@ func (s *Server) handleRevokeAccessSessions(c *gin.Context) {
 		return
 	}
 
-	detail := fmt.Sprintf("解除访问认证 %d 个来源", n)
+	// 事件文案跟着界面用「撤销 / 授权」，不用「会话」：
+	// 管理员在界面上看到的是"已授权的来源"，事件日志再冒出"会话"
+	// 会让人以为是另一件事。
+	detail := fmt.Sprintf("撤销 %d 个来源的访问授权", n)
 	if in.All {
-		detail = fmt.Sprintf("清除全部访问认证会话（%d 个）", n)
+		detail = fmt.Sprintf("撤销全部来源的访问授权（%d 个）", n)
 	}
 	_ = s.store.AddEvent(&model.Event{
 		Category: model.EvtAccess,
