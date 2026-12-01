@@ -123,8 +123,14 @@ fi
 #   conflict  已存在但指向别的提交，可能有人手打过 tag 或 VERSION 被改回旧号
 tag_state=absent
 if ! git rev-parse --verify --quiet "refs/tags/v${version}" >/dev/null; then
-  # 补一次 fetch：checkout 的 fetch-depth: 0 通常带上 tag，但本地看不到就
-  # 等于「远端没有」，会误走 --target 然后在发布阶段才失败（白跑一遍构建）。
+  # 补一次针对这个 tag 的 fetch。clone / checkout 默认是 --no-tags（fetch-depth: 0
+  # 只管历史深度，**不会**把 tag 带下来），所以本地很可能看不到它 —— 那种情况下
+  # 下面的判断会把 conflict 误判成 absent。
+  #
+  # 工作流的 checkout 已经加了 fetch-tags: true，正常路径走不到这里；这段是给
+  # 「直接跑脚本调试」「别的调用方忘了 fetch-tags」留的兜底。
+  # `|| true` 是有意的：拉不到就按 absent 处理，让发布阶段的 --verify-tag 去报错 ——
+  # 在这一步失败会把「网络抖了一下」变成「发布失败」，而增量预检本来就不该有副作用。
   git fetch --no-tags origin "+refs/tags/v${version}:refs/tags/v${version}" 2>/dev/null || true
 fi
 if git rev-parse --verify --quiet "refs/tags/v${version}" >/dev/null; then

@@ -23,6 +23,9 @@ trap 'cd /; rm -rf "$sandbox" 2>/dev/null || true' EXIT
 
 mkdir -p "$sandbox/scripts"
 cp "$root/scripts/release-detect-version.sh" "$sandbox/scripts/"
+# tag 冲突闸门也一起复制：它是「判到 conflict 就失败」的唯一实现，
+# 而这段逻辑的正确性只能靠跑真实脚本来验（写在 yml 里就只能人工 review）。
+cp "$root/scripts/release-check-tag.sh" "$sandbox/scripts/"
 cd "$sandbox"
 
 git init -q
@@ -155,6 +158,49 @@ if grep -qx 'release_args=--verify-tag' <<<"$out" && grep -qx 'tag_state=same' <
 else
   echo "✗ 已有同名 tag 指向本次提交时应复用，实际：$out" >&2
   failures=$((failures + 1))
+fi
+
+# ---- tag 冲突闸门：conflict 必须失败，absent / same 必须放行 ----
+#
+# 这段判定原先内联在 release.yml 的 prepare job 里，读漏一层就是「白跑一遍
+# 构建才失败」（checks / frontend / build 三个 job 跑完才发现 tag 冲突）。
+# 现在它挪到了 publish job、实现抽成 scripts/release-check-tag.sh —— 抽出来的
+# 目的正是让这几条能跑真实脚本，而不是靠人读 yml。
+check_tag() { # check_tag <version> <tag_state>  → 0 表示放行
+  VERSION="$1" TAG_STATE="$2" bash scripts/release-check-tag.sh >/dev/null 2>&1
+}
+
+for st in absent same; do
+  if check_tag 0.0.4 "$st"; then
+    echo "✓ tag_state=$st → 放行"
+  else
+    echo "✗ tag_state=$st 应放行，实际被拒" >&2
+    failures=$((failures + 1))
+  fi
+done
+
+if check_tag 0.0.4 conflict; then
+  echo "✗ tag_state=conflict 应失败，实际放行 —— 会让同一个版本号指向两个提交" >&2
+  failures=$((failures + 1))
+else
+  echo "✓ tag_state=conflict → 拒绝发布"
+fi
+
+# 未知状态必须拒绝而不是放行：这个值来自上一个 job 的输出，拿到不认识的东西
+# 说明链路坏了，此时盲目发布比停下更危险。
+if check_tag 0.0.4 bogus; then
+  echo "✗ 未知 tag_state 应失败，实际放行" >&2
+  failures=$((failures + 1))
+else
+  echo "✓ 未知 tag_state → 拒绝发布"
+fi
+
+# 缺输入必须报错，不能用空值悄悄放行（空字符串不等于 absent）。
+if VERSION=0.0.4 TAG_STATE= bash scripts/release-check-tag.sh >/dev/null 2>&1; then
+  echo "✗ 缺 TAG_STATE 应报错，实际放行" >&2
+  failures=$((failures + 1))
+else
+  echo "✓ 缺 TAG_STATE → 报错"
 fi
 
 # ---- VERSION 非法必须是硬错误，不能当「不发布」静默通过 ----

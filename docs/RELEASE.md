@@ -239,3 +239,29 @@ sha256sum -c sha256sums.txt --ignore-missing
 
 闸门程序在 `tools/versioncmp`，复用 `internal/version` 的比较逻辑，和面板检查更新保持一致。
 失败后优先查看 Actions 的具体步骤与日志，修正后按版本规则重试；不要靠删除已发布 tag 来触发重跑。
+
+### 冲突检查的落点
+
+「同名 tag 指向别的提交」这条判定有两处讲究，都在工作流里体现：
+
+| 讲究 | 为什么 |
+| --- | --- |
+| **只在确定要发布时才判** | `main` 上大量「`VERSION` 没变」的推送本来就会遇到上次留下的 tag，那时它指向旧提交是**常态**。提前报错会让每次不合版本的推送都变红。 |
+| **判在 `publish` job、判完立刻建 Release** | 原先放在 `prepare`，中间隔着 `checks` / `frontend` / `build` 三个 job。一旦判据本身出错（比如没拉到 tag 导致误判），代价是白跑一遍完整构建才发现问题是「tag 冲突」。 |
+
+判定实现在 `scripts/release-check-tag.sh`，输入是 `VERSION` 与上游算出的 `tag_state`：
+
+| `tag_state` | 含义 | 结果 |
+| --- | --- | --- |
+| `absent` | 远端没有这个 tag | 放行，发布时按本次提交创建 |
+| `same` | 已存在且就在本次提交上 | 放行，直接复用 |
+| `conflict` | 已存在但指向别的提交 | **报错中止** |
+| 其它值 | 链路异常 | **报错中止**（不认识的状态不盲目发布） |
+
+`tag_state` 由 `scripts/release-detect-version.sh` 算出，靠本地 git tag 判断，
+所以工作流的 checkout 显式加了 `fetch-tags: true`。`clone` 默认是 `--no-tags`，
+`fetch-depth: 0` 只管历史深度、**不会**把 tag 带下来；脚本里虽有一条针对单个 tag 的
+兜底 fetch，但它写的是 `|| true`（网络抖动时静默留下 `absent`），正常路径不该依赖它。
+
+这段判定的回归在 `testdata/test-release-branch.sh`，覆盖 `absent` / `same` 放行、
+`conflict` 拒绝、未知状态拒绝、缺输入报错五种情形 —— 都是跑真实脚本，不是复制逻辑。
