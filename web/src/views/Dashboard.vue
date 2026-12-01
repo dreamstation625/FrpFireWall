@@ -1,7 +1,7 @@
 <template>
   <div>
     <el-row :gutter="12">
-      <el-col :span="6" v-for="c in cards" :key="c.label">
+      <el-col :xs="12" :sm="12" :md="6" v-for="c in cards" :key="c.label">
         <div class="page-card stat-card">
           <div class="stat-value" :style="{ color: c.color }">{{ c.value }}</div>
           <div class="stat-label">{{ c.label }}</div>
@@ -10,7 +10,7 @@
     </el-row>
 
     <el-row :gutter="12" class="mt">
-      <el-col :span="16">
+      <el-col :xs="24" :sm="24" :md="16" :lg="16">
         <div class="page-card panel" data-guide="dash-trend">
           <div class="panel-head">
             <span class="section-title">登录拦截趋势</span>
@@ -25,7 +25,7 @@
         </div>
       </el-col>
 
-      <el-col :span="8">
+      <el-col :xs="24" :sm="24" :md="8" :lg="8">
         <div class="page-card panel">
           <div class="section-title">运行状态</div>
           <el-descriptions :column="1" border size="small">
@@ -42,7 +42,14 @@
               <span v-if="s.geoip?.country_loaded">GeoLite2 </span>
               <span v-if="s.geoip?.region_loaded">ip2region </span>
               <span v-if="!s.geoip?.country_loaded && !s.geoip?.region_loaded">未加载</span>
-              <el-tag v-if="s.geoip?.stale" size="small" type="warning" style="margin-left:6px">已过期</el-tag>
+              <el-tag
+                v-if="s.geoip?.suggest_update"
+                size="small"
+                type="warning"
+                style="margin-left: 6px"
+              >
+                建议更新
+              </el-tag>
             </el-descriptions-item>
             <el-descriptions-item label="观察模式">
               <el-tag :type="s.guard?.dry_run ? 'warning' : 'info'" size="small">
@@ -73,7 +80,7 @@
     </el-row>
 
     <el-row :gutter="12" class="mt">
-      <el-col :span="12">
+      <el-col :xs="24" :sm="24" :md="12">
         <div class="page-card panel">
           <div class="section-title">Top 来源 IP</div>
           <el-table
@@ -114,7 +121,7 @@
         </div>
       </el-col>
 
-      <el-col :span="12">
+      <el-col :xs="24" :sm="24" :md="12">
         <div class="page-card panel">
           <div class="section-title">Top 来源地区</div>
           <el-table
@@ -262,13 +269,13 @@ function renderChart() {
       boundaryGap: false,
       data: x,
       axisLine: { lineStyle: { color: '#e4e7ed' } },
-      axisLabel: { color: '#8a919f', fontSize: 11 },
+      axisLabel: { color: 'var(--text-tertiary)', fontSize: 11 },
     },
     yAxis: {
       type: 'value',
       minInterval: 1,
       splitLine: { lineStyle: { color: '#f0f2f5' } },
-      axisLabel: { color: '#8a919f', fontSize: 11 },
+      axisLabel: { color: 'var(--text-tertiary)', fontSize: 11 },
     },
     series: [
       {
@@ -336,7 +343,7 @@ onUnmounted(() => {
 
 .empty-hint {
   font-size: 12.5px;
-  color: #8a919f;
+  color: var(--text-tertiary);
   text-align: center;
   padding: 8px 0 4px;
 }

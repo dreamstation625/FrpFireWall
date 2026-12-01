@@ -1,7 +1,7 @@
 <template>
   <div>
     <el-row :gutter="12">
-      <el-col :span="12">
+      <el-col :xs="24" :sm="24" :md="12">
         <div class="page-card panel">
           <div class="section-title">防火墙后端</div>
 
@@ -45,7 +45,7 @@
         </div>
       </el-col>
 
-      <el-col :span="12">
+      <el-col :xs="24" :sm="24" :md="12">
         <div class="page-card panel">
           <div class="section-title">环境探测结果</div>
 
@@ -256,7 +256,7 @@ onMounted(async () => {
 
 .kv-key {
   width: 130px;
-  color: #8a919f;
+  color: var(--text-tertiary);
 }
 
 .kv-val {

@@ -23,12 +23,14 @@ import (
 	"time"
 
 	"github.com/dreamstation625/FrpFireWall/internal/api"
+	"github.com/dreamstation625/FrpFireWall/internal/authgate"
 	"github.com/dreamstation625/FrpFireWall/internal/config"
 	"github.com/dreamstation625/FrpFireWall/internal/firewall"
 	"github.com/dreamstation625/FrpFireWall/internal/frpsplugin"
 	"github.com/dreamstation625/FrpFireWall/internal/geoip"
 	"github.com/dreamstation625/FrpFireWall/internal/guard"
 	"github.com/dreamstation625/FrpFireWall/internal/model"
+	"github.com/dreamstation625/FrpFireWall/internal/portal"
 	"github.com/dreamstation625/FrpFireWall/internal/store"
 	"github.com/dreamstation625/FrpFireWall/internal/version"
 	"github.com/dreamstation625/FrpFireWall/internal/web"
@@ -174,7 +176,7 @@ func run(dataDir, listenOverride string) error {
 		logger.Info("属地数据库已加载",
 			"maxmind", geo.Status().CountryLoaded,
 			"ip2region", geo.Status().RegionLoaded,
-			"stale", geo.Status().Stale)
+			"suggest_update", geo.Status().SuggestUpdate)
 	}
 
 	// ---- 防火墙后端 ----
@@ -210,6 +212,102 @@ func run(dataDir, listenOverride string) error {
 		return fmt.Errorf("启动封禁引擎失败: %w", err)
 	}
 
+	// 恢复上次学到的代理端口。
+	//
+	// 不加载的后果很具体：映射只在内存里，重启即清空，而按端口配的访问认证
+	// 凭据在端口未知时**一条都匹配不上** —— 受保护的端口会直接敞开放行，
+	// 直到 frpc 重连、重新注册隧道才恢复。frpc 可能几天不重连。
+	n, err := mgr.LoadProxyPorts()
+	if err != nil {
+		logger.Warn("恢复代理端口映射失败，按端口配置的规则要等 frpc 重连后才生效", "err", err)
+	} else if n > 0 {
+		logger.Info("已恢复代理端口映射", "count", n)
+	}
+
+	// ---- 访问认证 ----
+	// 先把旧版「单份访问码 + 一套全局范围」搬进凭据表，再构造 Gate。
+	// 顺序不能反：Gate.Load 读的是凭据表，迁移放在它后面会让首次启动
+	// 看到"零条凭据"，门户直接变成"没有可用凭据"。
+	if err := st.MigrateLegacyAccessCredential(); err != nil {
+		// 迁移失败不该让进程起不来（最坏是管理员去界面重配一次），
+		// 但必须报出来 —— 否则会表现成"升级完访问码没了"，无从查起。
+		logger.Error("迁移旧版访问认证配置失败，请到面板重新配置凭据", "err", err)
+	}
+
+	// gate 依赖 guard 来写事件与触发封禁，guard 不依赖 gate —— 单向。
+	gate := authgate.New(st, cfg.Access, mgr, logger)
+	if err := gate.Load(); err != nil {
+		// 读不到会话不该让进程起不来：最坏情况是所有人都要重新认证一次。
+		logger.Warn("恢复访问认证会话失败，本次启动视为无人认证", "err", err)
+	}
+
+	// 频控豁免：持有有效授权的来源不因频控被封。
+	//
+	// 用回调注入而不是让 guard 直接持有 gate —— authgate 已经 import 了 guard
+	// （失败封禁要调 BanAccess），反过来依赖就成环了。
+	//
+	// 只豁免频控。黑名单、属地名单、细分规则的「命中即拦截」对它照样生效：
+	// 那些是管理员明确的意图，不该被"认证过一次"绕过。
+	mgr.SetAuthExempt(gate.HasValidGrant)
+	if cfg.Access.Enabled {
+		creds := gate.Credentials()
+		var codeN, userN int
+		for _, c := range creds {
+			if !c.Enabled {
+				continue
+			}
+			switch c.Type {
+			case model.CredCode:
+				codeN++
+			case model.CredUser:
+				userN++
+			}
+		}
+		logger.Info("访问认证已启用",
+			"credentials", len(creds),
+			"code", codeN,
+			"user", userN,
+			"portal", cfg.Access.PortalListen,
+		)
+		if codeN == 0 && userN == 0 {
+			// 开着闸门却没有钥匙：所有受保护连接都会被拒，且访客看到的是
+			// "管理员尚未配置可用的访问凭据"。这条日志是给管理员的第一线索。
+			logger.Warn("访问认证已开启但没有可用的启用凭据，受保护连接将全部被拒")
+		}
+	} else {
+		logger.Info("访问认证未启用")
+	}
+
+	// 认证页单独一个监听：它是给访客看的，必须对公网可达。
+	// 开关关掉时**不监听**：一个空着的对公网端口没有存在理由。
+	//
+	// 走 Manager 而不是直接 New+Start，是为了让面板上的开关能**热更新**：
+	// 管理员关掉开关，监听要立刻停；改了端口，要立刻换过去。
+	// 以前这里只按启动时的配置起一次，于是那句"关掉时不监听"只在重启后成立 ——
+	// 而界面上的开关看起来是立即生效的，这种不一致比没有开关更危险。
+	portalMgr := portal.NewManager(gate, logger)
+	if change, err := portalMgr.Apply(cfg.Access.Enabled, cfg.Access.PortalListen); err != nil {
+		return err
+	} else if change != "" {
+		logger.Info(change)
+	}
+
+	// 会话过期清理：判定路径只跳过过期行，真正删库交给这个循环。
+	go func() {
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if n := gate.PurgeExpired(); n > 0 {
+					logger.Info("清理过期访问认证会话", "count", n)
+				}
+			}
+		}
+	}()
+
 	// ---- frps 插件服务 ----
 	pluginSrv := frpsplugin.New(cfg.Frps.PluginListen, cfg.Frps.PluginPath, mgr, logger, func() bool {
 		p, err := st.GetPolicy()
@@ -217,13 +315,14 @@ func run(dataDir, listenOverride string) error {
 			return true // 读不到策略时默认放行，避免把自己锁死
 		}
 		return p.FailMode != "close"
-	})
+	}).WithGate(gate)
 	if err := pluginSrv.Start(); err != nil {
 		return err
 	}
 
 	// ---- HTTP 面板 ----
 	srv := api.New(cfg, st, geo, mgr, drv, report, jwtSecret, cfg.Server.Auth.Username, passHash, web.FS(), logger)
+	srv.SetAccessGate(gate, portalMgr)
 
 	httpSrv := &http.Server{
 		Addr:              cfg.Server.Listen,
@@ -267,6 +366,7 @@ func run(dataDir, listenOverride string) error {
 
 	_ = httpSrv.Shutdown(shutdownCtx)
 	_ = pluginSrv.Stop(shutdownCtx)
+	portalMgr.Stop()
 	cancel()
 
 	logger.Info("已退出")

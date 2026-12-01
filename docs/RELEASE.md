@@ -25,7 +25,7 @@
 
 | 分支 | 用途 | 能否直接推送 | 发布 |
 | --- | --- | --- | --- |
-| `dev` | 日常开发、功能集成 | 是 | 手动推 `-pre` tag |
+| `dev` | 日常开发、功能集成 | 是 | 手动推 `-pre` tag（`VERSION` 不必带后缀） |
 | `main` | 只接收 dev 的合并 | 建议只通过 PR / 合并 | 合并后 `VERSION` 正式号提高即自动发 |
 
 两个分支跑同一套 CI 检查。`dev` 上不达标的东西不该有机会进 `main`。
@@ -58,15 +58,28 @@ tag 归属由工作流强制校验，不能绕过：
 `-dev` / `-rc` / `-alpha` / `-beta` 等后缀不属于项目支持的版本格式。
 同一号段内正式版大于预发布版：`0.0.1 > 0.0.1-pre.99`。
 
-`VERSION` 里写的是**目标正式版的号段**，`dev` 期间可以带 `-pre` 后缀：
+`VERSION` 里**始终只写号段，不带 `-pre` 后缀**（如 `0.0.4`）。
+「这次是不是预发布」由**触发来源**决定，与 `VERSION` 的写法无关：
 
-| `VERSION` | `dev` 上打 tag | 合并进 `main` 后实际发布 |
+| 触发 | 注入 / 发布的版本号 | 依据 |
 | --- | --- | --- |
-| `0.0.4-pre.03` | `v0.0.4-pre.03` | `0.0.4`（后缀丢弃） |
-| `0.0.4` | `v0.0.4-pre.NN`（tag 与 `VERSION` 同号段即可） | `0.0.4` |
+| `dev` 上打 `v0.0.4-pre.02` | `0.0.4-pre.02` | **tag 名** |
+| 合并进 `main` | `0.0.4` | **分支**（`VERSION` 的号段） |
+| 本地 `go build` / `make` | `0.0.4`（`version.String()` 另带 commit） | `internal/version` 默认值 |
 
-工作流只比**号段**（点号前的三段），不比完整字符串。所以 `dev` 期间先把 `VERSION`
-定到下一个正式号，打若干 `-pre` tag 验证，合并后自动转正，中间不用再改 `VERSION`。
+所以日常开发完全不用碰 `VERSION`：要发预发布就在 `dev` 上打一个 `-pre` tag，
+要转正就合并进 `main`。**唯一需要改 `VERSION` 的时机是开始下一个号段**
+（比如 `0.0.4` 发完了，准备做 `0.0.5`）。
+
+工作流只比**号段**（三段数字），不比完整字符串：tag 是 `0.0.4-pre.02`、
+`VERSION` 是 `0.0.4`，两者号段相同即放行。脚本里仍保留一次「截断 `-pre` 后缀」
+的处理，那只是兼容历史遗留写法（老版本曾把后缀写进 `VERSION`），不是推荐做法。
+
+> [!NOTE]
+> 本地构建出来的二进制会自称 `0.0.4`，与将来的正式版同号。用 `-version` 或面板
+> 版本号查看时会带 commit（`0.0.4 (abc1234)`），据此区分是本地构建还是发布件。
+> 这是刻意的取舍：`VERSION` 保持干净，比让本地构建自报一个 `-dev` 版本更重要 ——
+> 后者会让 `version.Parse` 多一种形态、更新检查多一条分支。
 
 构建从 `VERSION` 读取待注入版本，但发布前需要同步四个文件：
 
@@ -117,39 +130,42 @@ tag 归属由工作流强制校验，不能绕过：
 
 ## 预发布流程
 
-在 `dev` 上完成功能后，把 `VERSION` 提到下一个正式号段（可带 `-pre`），提交，然后打 tag。
+**日常开发不用碰 `VERSION`。** 它记的是当前目标号段（如 `0.0.4`），只在开始
+下一个号段时改一次。发预发布就是打一个 tag：
 
 ```bash
-# 1. 把 VERSION 同步到目标号段，例如下一个正式版是 0.0.4
-FW_VERSION=0.0.4-pre.01
-bash scripts/version-bump.sh "$FW_VERSION"
+# 1. 确认 VERSION 是这个号段（只在换号段时才需要改）
+cat VERSION          # 0.0.4
 
-# 2. 提交到 dev
+# 2. 在 dev 上打 tag 并推送。序号自己递增，不要求连续。
+git tag v0.0.4-pre.02
+git push origin v0.0.4-pre.02
+```
+
+需要换号段时（`0.0.4` 发完了，开始做 `0.0.5`）才同步四处版本号：
+
+```bash
+bash scripts/version-bump.sh 0.0.5
 git add VERSION internal/version/version.go web/package.json web/package-lock.json
-git commit -m "chore: 版本升至 $FW_VERSION"
+git commit -m "chore: 开始 0.0.5"
 git push origin dev
-
-# 3. 等 dev 的 CI 通过后打 tag
-git tag "v$FW_VERSION"
-git push origin "v$FW_VERSION"
 ```
 
 tag 必须带 `v` 前缀，去掉前缀后必须与 `VERSION` **同号段**，且该提交必须属于 `dev`。
 Release 会标记为 **Pre-release**，不成为 latest，正式版用户不会被引到 `-pre`。
 
-后续迭代只递增序号（`-pre.02`、`-pre.03`…），`VERSION` 随之同步。序号不要求连续。
-
 > [!TIP]
-> `VERSION` 已经写成 `0.0.4` 时，仍可继续打 `v0.0.4-pre.NN` 验证 —— 工作流只比号段。
-> 这样 `dev` 上不必为了再测一轮而把 `VERSION` 改回去。
+> 同一号段可以打任意多个 `-pre` tag，`VERSION` 一次都不用改。
+> 这就是「`VERSION` 不带后缀」带来的直接好处 —— 以前每发一轮预发布都要改文件、
+> 合并前还得记着改回来，漏一步就是个发不出去的版本。
 
 ## 正式发版流程
 
 **不需要手动打 tag。** 把 `dev` 合并进 `main` 就行：
 
 ```bash
-# 1. 确认 VERSION 是目标正式号段（0.0.4 或 0.0.4-pre.NN 都可以）
-cat VERSION
+# 1. 确认 VERSION 是目标号段（无需任何后缀）
+cat VERSION          # 0.0.4
 
 # 2. 合并
 git switch main
@@ -158,8 +174,9 @@ git merge --no-ff dev
 git push origin main
 ```
 
-`push` 触发 `release.yml`，它读到 `VERSION=0.0.4-pre.03` 时取号段 `0.0.4`，
-按正式版发布，并在合并提交上创建 `v0.0.4` 这个 tag 与 Release。
+`push` 触发 `release.yml`，它以 `main` 推送为据判定这是正式发布，版本号取
+`VERSION`（`0.0.4`），并在合并提交上创建 `v0.0.4` 这个 tag 与 Release。
+**预发布与否由分支 / tag 决定，与 `VERSION` 怎么写无关。**
 
 三种情况会让它**什么都不做**（工作流显示成功，但不产生 Release）：
 
@@ -239,3 +256,29 @@ sha256sum -c sha256sums.txt --ignore-missing
 
 闸门程序在 `tools/versioncmp`，复用 `internal/version` 的比较逻辑，和面板检查更新保持一致。
 失败后优先查看 Actions 的具体步骤与日志，修正后按版本规则重试；不要靠删除已发布 tag 来触发重跑。
+
+### 冲突检查的落点
+
+「同名 tag 指向别的提交」这条判定有两处讲究，都在工作流里体现：
+
+| 讲究 | 为什么 |
+| --- | --- |
+| **只在确定要发布时才判** | `main` 上大量「`VERSION` 没变」的推送本来就会遇到上次留下的 tag，那时它指向旧提交是**常态**。提前报错会让每次不合版本的推送都变红。 |
+| **判在 `publish` job、判完立刻建 Release** | 原先放在 `prepare`，中间隔着 `checks` / `frontend` / `build` 三个 job。一旦判据本身出错（比如没拉到 tag 导致误判），代价是白跑一遍完整构建才发现问题是「tag 冲突」。 |
+
+判定实现在 `scripts/release-check-tag.sh`，输入是 `VERSION` 与上游算出的 `tag_state`：
+
+| `tag_state` | 含义 | 结果 |
+| --- | --- | --- |
+| `absent` | 远端没有这个 tag | 放行，发布时按本次提交创建 |
+| `same` | 已存在且就在本次提交上 | 放行，直接复用 |
+| `conflict` | 已存在但指向别的提交 | **报错中止** |
+| 其它值 | 链路异常 | **报错中止**（不认识的状态不盲目发布） |
+
+`tag_state` 由 `scripts/release-detect-version.sh` 算出，靠本地 git tag 判断，
+所以工作流的 checkout 显式加了 `fetch-tags: true`。`clone` 默认是 `--no-tags`，
+`fetch-depth: 0` 只管历史深度、**不会**把 tag 带下来；脚本里虽有一条针对单个 tag 的
+兜底 fetch，但它写的是 `|| true`（网络抖动时静默留下 `absent`），正常路径不该依赖它。
+
+这段判定的回归在 `testdata/test-release-branch.sh`，覆盖 `absent` / `same` 放行、
+`conflict` 拒绝、未知状态拒绝、缺输入报错五种情形 —— 都是跑真实脚本，不是复制逻辑。

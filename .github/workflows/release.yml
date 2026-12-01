@@ -40,11 +40,25 @@ jobs:
       built_at: ${{ steps.ver.outputs.built_at }}
       source: ${{ steps.ver.outputs.source }}
       release_args: ${{ steps.ver.outputs.release_args }}
+      # tag_state 要在 publish 里判冲突，所以必须从 prepare 传出去。
+      tag_state: ${{ steps.ver.outputs.tag_state }}
     steps:
       - uses: actions/checkout@v4
         with:
-          # tag 要判归属（是不是 dev / main 上的提交），需要完整历史
+          # 两件事都需要完整历史与 tag：
+          #   1. tag 要判归属（是不是 dev / main 上的提交）→ fetch-depth: 0
+          #   2. release-detect-version.sh 要判断「同名 tag 是否已存在、指向哪里」
+          #      → fetch-tags: true
+          #
+          # 关于第 2 点：clone 默认是 --no-tags，本地看不到 tag。脚本里有一条
+          # 针对**单个** tag 的兜底 fetch（`git fetch --no-tags origin +refs/tags/X:...`），
+          # 实测能救回来，所以「看不到 tag」不会直接导致误判 —— 但它有两个代价：
+          #   - 每次都要先失败一次 rev-parse 再补一次网络往返；
+          #   - 兜底写的是 `|| true`，网络抖动时会静默留下 absent，而错误要到
+          #     publish 阶段才由 --verify-tag 暴露（checks/frontend/build 已白跑）。
+          # 所以在 checkout 一次拉全，把这条不确定路径彻底去掉。
           fetch-depth: 0
+          fetch-tags: true
 
       # 版本号有两个来源，但规则只有一套（实现在 scripts/release-detect-version.sh，
       # 可以脱离 Actions 直接跑，回归见 testdata/test-release-branch.sh）：
@@ -89,13 +103,14 @@ jobs:
             echo '::notice::版本 $CANDIDATE 未高于已发布版本，本次不发布'
           fi
 
-  # 只有确定要发布时，同名 tag 冲突才是真问题。放在闸门之后：
-      # main 上大量「VERSION 没变」的推送本来就会遇到旧 tag，那不是错误。
-      - name: 检查 tag 冲突
-        if: steps.gate.outputs.publish == 'true' && steps.ver.outputs.tag_state == 'conflict'
-        run: |
-          echo "::error title=tag 已存在且指向其他提交::v${{ steps.ver.outputs.version }} 已存在但不在本次提交上。若要发布这个版本，请先删除该 tag；否则请提高 VERSION。"
-          exit 1
+  # 同名 tag 的冲突检查**不在这里**做，挪到了 publish job（见文件末尾）。
+  # 两个原因：
+  #   1. 只有确定要发布时冲突才是真问题 —— main 上大量「VERSION 没变」的推送
+  #      本来就会遇到旧 tag，那是常态。这条判断现在由 publish 的 if 承担。
+  #   2. 检查完就该紧接着执行「建 Release」这个动作。分在两个 job 里时，
+  #      中间隔着 checks / frontend / build 三个 job，一旦判错（例如 tag 没拉到
+  #      导致误判 absent），代价是白跑一遍完整构建才在发布阶段失败。
+  #      放在同一个 job、同一段脚本里，判完立刻用，不存在两边漂移。
 
   checks:
     name: 后端检查
@@ -194,7 +209,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # 建 Release 要用 git tag（release-notes 靠它算「上一个 tag」），
+          # 冲突检查也要读 tag —— 补一次 fetch-tags，别指望 checkout 默认行为。
           fetch-depth: 0
+          fetch-tags: true
+
+      # 同名 tag 冲突检查放在这里、而不是 prepare：这是发布前的最后一道闸，
+      # 判完紧接着就建 Release，中间不再隔着几个 job。
+      #
+      # 只在这个版本确实要发布时才判（本 job 的 if 已经保证了 publish=true），
+      # main 上「VERSION 没变」的推送根本进不来 —— 那种情况下旧 tag 指向旧提交
+      # 是常态，绝不是错误。这一段以前是这么写的，会让每次不合版本的推送都红。
+      #
+      # 判定实现放在 scripts/release-check-tag.sh，回归见 testdata/test-release-branch.sh：
+      # 写在这里就只能靠人读 yml 确认，而这条链上有三个 job，读漏一层就是
+      # 「白跑一遍构建才失败」。
+      - name: 检查 tag 冲突
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG_STATE: ${{ needs.prepare.outputs.tag_state }}
+        run: bash scripts/release-check-tag.sh
+
       - uses: actions/download-artifact@v4
         with:
           pattern: release-linux-*

@@ -20,12 +20,17 @@
 #   release_args  gh release create 的位置参数：--verify-tag 或 --target <sha>
 #   built_at      UTC 构建时间
 #
-# 判定规则（详见 docs/DESIGN.md 的「发布闸门」）：
+# 判定规则（详见 docs/RELEASE.md 的「发布闸门」）：
 #
-#   tag 触发   版本号来自 tag，必须与 VERSION 同号段。
+#   tag 触发   版本号来自 **tag 名**，必须与 VERSION 同号段。
 #              -pre 只能在 dev，正式版只能在 main。
-#   main 推送  版本号来自 VERSION 的正式号段，-pre 后缀被丢弃。
-#              VERSION 停在旧号段时由下发步骤的闸门跳过，不在这里判。
+#   main 推送  版本号来自 **VERSION**（纯 x.y.z）。
+#              VERSION 停在旧号段时由闸门跳过，不在这里判。
+#
+# 注意「预发布与否」只看 tag 形态，**不看 VERSION 里有没有 -pre 后缀**：
+# VERSION 始终写纯号段（0.0.4），dev 上打 v0.0.4-pre.02 就是预发布，
+# 合并进 main 就是 0.0.4 正式版。所以下面不再有「丢弃 -pre 尾巴」这回事 ——
+# 仍然做一次截断，是为了容忍历史遗留的带后缀写法，不让它直接报错。
 #
 set -euo pipefail
 
@@ -66,9 +71,10 @@ branch_contains_sha() {
 
 file_version="$(tr -d ' \t\r\n' < VERSION)"
 printf '%s' "$file_version" | grep -Eq "$ver_re" \
-  || fail "VERSION 格式非法" "必须是 0.0.4 或 0.0.4-pre.01 形态，当前为「$file_version」"
+  || fail "VERSION 格式非法" "必须是 x.y.z 形态（如 0.0.4），不带 -pre 后缀；预发布序号由 tag 决定，当前为「$file_version」"
 
-# VERSION 记的是「目标正式版的号段」，dev 期间可以带 -pre 尾巴。
+# 取号段。正常情况 VERSION 就是纯 x.y.z，这里原样返回；
+# 带后缀的老写法（0.0.4-pre.03）截断成 0.0.4 —— 兼容用，不是鼓励这么写。
 file_core="${file_version%%-*}"
 
 if [ "$REF_TYPE" = "tag" ]; then
@@ -101,8 +107,8 @@ if [ "$REF_TYPE" = "tag" ]; then
   release_args="--verify-tag"
   note="tag $REF_NAME，$base 分支"
 else
-  # main 推送：只认正式号段。-pre 尾巴丢掉，所以 dev 上写着 0.0.4-pre.03
-  # 的 VERSION 合并进来，发的就是 0.0.4。
+  # main 推送：版本号就是 VERSION 的号段。预发布与否由 source 决定，
+  # 与 VERSION 的写法无关 —— 这正是「dev 的 VERSION 不用带 -pre」的支点。
   version="$file_core"
   prerelease=false
   source=main
@@ -123,8 +129,14 @@ fi
 #   conflict  已存在但指向别的提交，可能有人手打过 tag 或 VERSION 被改回旧号
 tag_state=absent
 if ! git rev-parse --verify --quiet "refs/tags/v${version}" >/dev/null; then
-  # 补一次 fetch：checkout 的 fetch-depth: 0 通常带上 tag，但本地看不到就
-  # 等于「远端没有」，会误走 --target 然后在发布阶段才失败（白跑一遍构建）。
+  # 补一次针对这个 tag 的 fetch。clone / checkout 默认是 --no-tags（fetch-depth: 0
+  # 只管历史深度，**不会**把 tag 带下来），所以本地很可能看不到它 —— 那种情况下
+  # 下面的判断会把 conflict 误判成 absent。
+  #
+  # 工作流的 checkout 已经加了 fetch-tags: true，正常路径走不到这里；这段是给
+  # 「直接跑脚本调试」「别的调用方忘了 fetch-tags」留的兜底。
+  # `|| true` 是有意的：拉不到就按 absent 处理，让发布阶段的 --verify-tag 去报错 ——
+  # 在这一步失败会把「网络抖了一下」变成「发布失败」，而增量预检本来就不该有副作用。
   git fetch --no-tags origin "+refs/tags/v${version}:refs/tags/v${version}" 2>/dev/null || true
 fi
 if git rev-parse --verify --quiet "refs/tags/v${version}" >/dev/null; then

@@ -102,10 +102,11 @@ FrpFireWall 是运行在 **frps 同机**的服务端插件防火墙，用于应�
    避免插件异常拖断 frp。频控策略可显式切换 fail-close，切换后异常也会拒绝连接。
 2. **绝不 flush 整表**：只用自己的链 / 集合 / 带 `frpfirewall` 注释的规则，
    ufw、firewalld、手工规则一律不碰。
-3. **白名单是「豁免本程序封禁」，不是「全端口放行」**：实现是生成黑名单时把白名单减掉，
-   不往内核写豁免规则。
+3. **白名单分两层看**：内核层只是「生成黑名单时减掉」，不写 `ACCEPT` 豁免规则
+   （否则等于绕过系统所有既有安全规则）；应用层它是判定链第一步，命中即放行，
+   连黑名单都不再查。
 4. **细分频控统一在应用层匹配和计数**：代理名、目的端口可与地区、来源条件组合，填写的各项必须同时命中；限速拒绝也计入窗口；
-   固定 TCP 端口通过 `NewProxy` / `CloseProxy` 回调自动学习，代理名和端口均可选，无需 Dashboard。只有达到封禁阈值或命中直接拦截时才新增内核封禁；自动封禁仍为全端口。
+   固定 TCP 端口通过 `NewProxy` / `CloseProxy` 回调自动学习（落库，重启不必等 frpc 重连），代理名和端口均可选，无需 Dashboard。只有达到封禁阈值或命中直接拦截时才新增内核封禁，固定全端口；**访问认证失败是例外**，只封被保护端口。
 5. **地区拦截是「命中即封该 IP」**：属地库只能"给 IP 问地区"，反查不出某国的 CIDR，
    所以地区条目一条内核规则都不预先写，而是等某个 IP 连上来查出属地才封它。
 6. **封禁状态以数据库为准，重启靠全量重建受管链自愈**：进程退出时不清理内核规则
@@ -245,7 +246,8 @@ curl -fsSL $SCRIPT | sudo bash -s -- update --pre --mirror https://ghfast.top/
 ## 配置
 
 没有配置文件。**所有配置都在数据目录的 SQLite（`data/frpfirewall.db`）里**，
-在面板 **系统设置** 页修改。多数改动重启后生效；**代理端口**与**事件保留天数**立即生效。
+在面板 **系统设置** 页修改。多数改动重启后生效；**代理端口**、**事件保留天数**、
+**访问认证的开关与认证页监听地址**保存即生效。
 
 启动只需指定数据目录：`frpfirewall -data /var/lib/frpfirewall`
 
@@ -257,6 +259,7 @@ curl -fsSL $SCRIPT | sudo bash -s -- update --pre --mirror https://ghfast.top/
 | 插件监听 | `127.0.0.1:9100` | 只允许回环，frps 必须同机 |
 | bindPort | 7000 | frps 的 bindPort，用于下发连接速率限制 |
 | 代理端口 | `80,443` | `NewUserConn` 参与判定的端口，支持区间（如 `20000-30000`） |
+| 认证页监听 | `0.0.0.0:7931` | 访客认证页的独立监听，与面板分开。保存即生效（开总开关会起监听，关会停） |
 | 可信回源网段 | 自定义列表为空 | 内置 Cloudflare 网段；可追加 CIDR。跳过后续自动封禁决策，不解析访客 HTTP 头；手动黑名单与已有封禁仍优先 |
 | 总开关 | 开 | 关闭后只判定不写规则 |
 | 观察模式 | 关 | 自动策略只记录并放行，不下发内核限速；人工黑名单与人工封禁继续生效 |
@@ -277,6 +280,7 @@ curl -fsSL $SCRIPT | sudo bash -s -- update --pre --mirror https://ghfast.top/
 | [按地区拦截](docs/FEATURES.md#按地区拦截国家--省份--城市) | 名单条目选地区类型，命中即封该 IP（不预先占内核） |
 | [黑名单封禁范围](docs/FEATURES.md#黑名单的封禁范围) | 每条可选「全端口」/「仅 frp 端口」/「自定义端口」 |
 | [服务器出口 IP](docs/FEATURES.md#服务器出口-ip) | 探测本机公网出口并提示加白名单，避免自锁 |
+| [访问认证](docs/FEATURES.md#访问认证) | 访客先过认证页（访问码 / 账号密码）才允许访问指定端口，按来源 IP 放行、失败封禁 |
 | [防火墙拦截统计](docs/FEATURES.md#防火墙拦截统计) | 内核实际丢包统计（与事件日志是两套数字，别相加） |
 | [事件日志](docs/FEATURES.md#事件日志记了什么) | 时间 / 类别 / IP / 属地 / 账号 / 代理 / 详情 / 操作者 |
 
@@ -343,7 +347,9 @@ make release     # Linux amd64 + arm64 二进制及校验和 → dist/
 
 - **连接限速默认保护 frp 端口**，不接管 ssh、web 等其它服务已有的规则。
   手动黑名单选「全端口」或「自定义端口」，以及下述自动封禁，都可能拦截 frp 以外端口。
-- **自动封禁恒为全端口**：频次超限 / 地域命中的自动封禁不由人逐条确认，固定按 `all` 下发。
+- **自动封禁分两种范围**：频次超限 / 地域命中 / 规则命中即拦截 → 固定 `all`（全端口）；
+  **访问认证失败 → 只封被保护的端口**（`custom`，全部隧道时用 `frp`），
+  不封全端口 —— 猜错访问码的人不该被连带封掉 SSH。
 - **「自定义端口」的范围只影响内核层**：保留既有语义，它在插件侧与「全端口」
   等价（该地址照样被拒绝登录），只用来精确控制内核封哪几个端口。
 - **手动黑名单不过滤 CDN 可信回源段**：自动封禁会跳过回源 IP，手工新增 / 导入的不检查 ——
@@ -373,6 +379,7 @@ make release     # Linux amd64 + arm64 二进制及校验和 → dist/
 | 某个端口被人反复扫 | 细分规则填目的端口，落点在**内核**，包在握手前就被丢掉 |
 | 扫描器一波波来 | 手动 / 批量黑名单，支持 CIDR 整段；每条可选「全端口」「仅 frp 端口」「自定义端口」 |
 | 某个地区一次都不许连 | 细分规则里的「直接拦截」：不等频次，命中就拒 |
+| 隧道不想裸奔，要一道门 | 访客先在认证页过访问码或账号，通过后按来源 IP 放行，有效期内免重复认证 |
 | 想知道谁在访问隧道 / 谁加的封禁 | `NewUserConn` 回调逐条留痕；事件日志与规则变更审计两条线可查 |
 | 封完才发现名单加错了 | 封禁带来源引用：删条目、停用规则时连带解禁，手动解封会反查背后那条并报条数 |
 | 记录多了翻起来费劲 | 所有表格列宽可拖拽并记住；列表统一分页，可选每页 20 / 50 / 100 条，也能填页码跳转 |
@@ -397,6 +404,143 @@ flowchart LR
     style Panel fill:#064e3b,color:#d1fae5,stroke:#10b981
 ```
 
+### 判定顺序
+
+插件回调里逐条判定，命中即结束。
+
+```mermaid
+flowchart LR
+    In(["连接"]) --> A{"系统保护"}
+    A -->|"是"| OK1["放行"]
+    A -->|"否"| B{"白名单"}
+    B -->|"命中"| OK2["放行<br/>永不封禁"]
+    B -->|"未命中"| C{"手动黑名单"}
+    C -->|"命中"| NO1["拒绝"]
+    C -->|"未命中"| D{"地区黑名单"}
+    D -->|"命中"| NO2["拒绝并封禁"]
+    D -->|"未命中"| Next(["↓"])
+    classDef dec fill:#1e293b,color:#e2e8f0,stroke:#64748b
+    classDef ok fill:#052e16,color:#bbf7d0,stroke:#22c55e
+    classDef no fill:#450a0a,color:#fecaca,stroke:#dc2626
+    classDef io fill:#0f172a,color:#94a3b8,stroke:#475569
+    class A,B,C,D dec
+    class OK1,OK2 ok
+    class NO1,NO2 no
+    class In,Next io
+```
+
+```mermaid
+flowchart LR
+    In(["↓"]) --> E{"活跃封禁"}
+    E -->|"在封禁中"| NO3["拒绝"]
+    E -->|"不在"| F{"可信回源"}
+    F -->|"是"| OK3["放行"]
+    F -->|"否"| G{"地域名单"}
+    G -->|"命中"| NO4["拒绝并封禁"]
+    G -->|"未命中"| H{"细分规则"}
+    H -->|"命中"| NO5["拒绝并封禁"]
+    H -->|"未命中"| Next(["↓"])
+    classDef dec fill:#1e293b,color:#e2e8f0,stroke:#64748b
+    classDef ok fill:#052e16,color:#bbf7d0,stroke:#22c55e
+    classDef no fill:#450a0a,color:#fecaca,stroke:#dc2626
+    classDef io fill:#0f172a,color:#94a3b8,stroke:#475569
+    class E,F,G,H dec
+    class OK3 ok
+    class NO3,NO4,NO5 no
+    class In,Next io
+```
+
+```mermaid
+flowchart LR
+    In(["↓"]) --> I["计入滑动窗口"]
+    I --> J{"达到阈值"}
+    J -->|"是"| NO6["拒绝<br/>阶梯封禁"]
+    J -->|"否"| K{"令牌桶限速"}
+    K -->|"超速"| NO7["拒绝<br/>不封禁"]
+    K -->|"通过"| OK4["放行"]
+    classDef dec fill:#1e293b,color:#e2e8f0,stroke:#64748b
+    classDef ok fill:#052e16,color:#bbf7d0,stroke:#22c55e
+    classDef no fill:#450a0a,color:#fecaca,stroke:#dc2626
+    classDef warn fill:#78350f,color:#fde68a,stroke:#f59e0b
+    classDef io fill:#0f172a,color:#94a3b8,stroke:#475569
+    class J,K dec
+    class OK4 ok
+    class NO6 no
+    class NO7 warn
+    class In,I io
+```
+
+- **白名单在最前**，命中后连黑名单都不看。所以「已授权来源」不是自动加白名单，
+  而是只在频控和认证失败两处豁免。
+- **认证在计数之前**。访客打开一个网页就是几十条连接，先计数会被当成爆破封掉。
+- **先计数再判限速**。否则把速率提到限速之上就永远攒不满阈值。
+- 限速只拒连接，不封禁。
+
+### 访问认证
+
+给受保护端口加一道浏览器认证。访客通过后按来源 IP 放行，有效期内无需重复认证。
+
+**凭据可以有多条，各带各的范围，保护范围取并集。**
+
+```mermaid
+flowchart LR
+    C1["凭据 A · 运维码<br/>端口 22"] --> U{{"保护范围"}}
+    C2["凭据 B · 客户码<br/>8080 + db-admin"] --> U
+    C3["凭据 C · 老板码<br/>全部隧道"] --> U
+    U --> R["22 / 8080 / db-admin<br/>以及所有隧道"]
+    classDef dec fill:#1e293b,color:#e2e8f0,stroke:#64748b
+    classDef io fill:#0f172a,color:#94a3b8,stroke:#475569
+    class U dec
+    class C1,C2,C3,R io
+```
+
+**授权按「来源 IP + 凭据」分别记**。过了 A 的门，B 的范围不会跟着放行。
+
+```mermaid
+flowchart LR
+    IP["来源 203.0.113.7"] --> G{"用哪条凭据"}
+    G -->|"A"| SA["拿到端口 22"]
+    G -->|"B"| SB["拿到 8080 / db-admin"]
+    SA --> Q{"访问 db-admin"}
+    SB --> Q2{"访问 db-admin"}
+    Q -->|"不在范围"| X["无需认证<br/>直接放行"]
+    Q2 -->|"在范围"| Y["已通过 → 放行"]
+    classDef dec fill:#1e293b,color:#e2e8f0,stroke:#64748b
+    classDef ok fill:#052e16,color:#bbf7d0,stroke:#22c55e
+    classDef warn fill:#452a0a,color:#fde68a,stroke:#f59e0b
+    class G,Q,Q2 dec
+    class Y ok
+    class X warn
+    class IP,SA,SB io
+```
+
+不在任何凭据范围内的隧道**不需要认证**，不是拒绝。要一个都不漏就用「全部隧道」。
+
+**端口不一定学得到**。只有固定端口的 TCP 隧道能在 `NewProxy` 时确定端口：
+
+```mermaid
+flowchart LR
+    T{"隧道类型"} -->|"HTTP / HTTPS / UDP"| X["端口未知"]
+    T -->|"TCP 固定端口"| G{"在负载均衡组"}
+    T -->|"TCP 随机端口"| X
+    G -->|"否"| OK["可按端口保护"]
+    G -->|"是"| X
+    X --> F["只能按代理名<br/>或开「全部隧道」"]
+    classDef dec fill:#1e293b,color:#e2e8f0,stroke:#64748b
+    classDef ok fill:#052e16,color:#bbf7d0,stroke:#22c55e
+    classDef no fill:#450a0a,color:#fecaca,stroke:#dc2626
+    classDef io fill:#0f172a,color:#94a3b8,stroke:#475569
+    class T,G dec
+    class OK ok
+    class X no
+    class F io
+```
+
+端口学不到时返回 0，按端口配的凭据不命中，那条隧道等于没保护。
+在 **frp 接入** 页的「代理端口映射」里，「未知」的就是这类。
+
+其余配置项与口径见 [访问认证](docs/FEATURES.md#访问认证)。
+
 ## 文档
 
 | 文档 | 内容 |
@@ -407,7 +551,7 @@ flowchart LR
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | 开发：构建、测试、代码结构 |
 | [`docs/RELEASE.md`](docs/RELEASE.md) | 分支约定、版本格式、CI 分级、预发布与正式发版、发布闸门 |
 | [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md) | 安全与功能问题核实、修复方式和验证范围 |
-| [`docs/DESIGN.md`](docs/DESIGN.md) | 架构、设计决策（D1…D30）与[关键设计约束完整版](docs/DESIGN.md#design-constraints) |
+| [`docs/DESIGN.md`](docs/DESIGN.md) | 架构、设计决策（D1…D31）与[关键设计约束完整版](docs/DESIGN.md#design-constraints) |
 
 按角色和任务查找文档，见 **[文档中心 →](docs/README.md)**。
 

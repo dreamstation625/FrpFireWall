@@ -365,7 +365,7 @@ onMounted(load)
 
 .tip {
   font-size: 12px;
-  color: #8a919f;
+  color: var(--text-tertiary);
   line-height: 1.6;
   margin-top: 2px;
 }
@@ -373,7 +373,7 @@ onMounted(load)
 .unit {
   margin-left: 8px;
   font-size: 12.5px;
-  color: #8a919f;
+  color: var(--text-tertiary);
 }
 
 /* 不可逆操作的提示：这一句混在普通 tip 里会被当成套话划过去 */

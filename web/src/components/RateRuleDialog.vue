@@ -387,7 +387,7 @@ function confirm() {
 <style scoped>
 .unit {
   margin-left: 8px;
-  color: #8a919f;
+  color: var(--text-tertiary);
   font-size: 12.5px;
 }
 
@@ -400,7 +400,7 @@ function confirm() {
 
 .opt-code {
   float: right;
-  color: #8a919f;
+  color: var(--text-tertiary);
   font-size: 12px;
 }
 

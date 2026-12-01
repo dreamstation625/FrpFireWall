@@ -77,6 +77,13 @@ const (
 	// 界面上要分别显示，排障时也要一眼看出是"他来得太频繁"还是"他就是那个
 	// 地区的人"。
 	SourceRule = "rule"
+	// SourceAuth 访问认证连续失败触发的封禁。
+	//
+	// 单独一个来源而不是复用 SourceAuto：这两种封禁的**范围**不一样 ——
+	// 自动封禁是全端口（频次超限说明对方在攻击整台机器），而认证失败封的只是
+	// 受保护端口那一组（他只证明了自己猜不出访问码，不该连带被封掉 SSH）。
+	// 界面上"为什么封我"的答案也不同。
+	SourceAuth = "auth"
 )
 
 // 封禁状态
@@ -103,6 +110,13 @@ const (
 	EvtConfig       = "config"
 	EvtGeoIP        = "geoip"
 	EvtAuth         = "auth"
+	// EvtAccess 是「访问认证」（authgate）这一层的事件：认证成功、认证失败、
+	// 以及因重复失败触发的封禁。
+	//
+	// 与 EvtAuth 分开：那一个是**面板管理员**登录，这一个是**访客**访问被保护的
+	// 隧道端口。两者混在一列里，排障时就没法回答"到底是有人在撞面板，还是
+	// 有人在撞隧道"。
+	EvtAccess = "access"
 )
 
 // ACLEntry 黑白名单条目。黑白名单共用一张表，用 Kind 区分。
@@ -347,8 +361,157 @@ type Event struct {
 	Actor     string    `gorm:"size:64" json:"actor"`
 }
 
-// CounterSample 一次采样里某条受管规则的丢包计数快照。
+// 访问凭据类型。
+const (
+	// CredCode 是共用访问码：一个口令给一批人，不区分是谁。
+	CredCode = "code"
+	// CredUser 是账号 + 密码：能区分具体是谁，审计里查得到用户名。
+	CredUser = "user"
+)
+
+// AccessCredential 是一条访问凭据，**自带适用范围**。
 //
+// 为什么范围写在凭据上而不是全局一套：真实用法里不同凭据给的是不同人群 ——
+// 运维的码只该进 SSH 隧道，客户的码只该进业务隧道。全局一套规则表达不了这件事，
+// 只能靠"再开一个规则表 + 引用凭据"，而那样排查"这个码为什么进不了这条隧道"
+// 要跳两个页面。绑在一起时，凭据行本身就说明了它能开哪扇门。
+type AccessCredential struct {
+	ID uint `gorm:"primaryKey" json:"id"`
+
+	// Name 是给管理员看的备注名（「运维」「客户A」）。不作为认证依据。
+	Name string `gorm:"size:64" json:"name"`
+
+	// Type 取 CredCode / CredUser。
+	Type string `gorm:"size:8;not null;index" json:"type"`
+
+	// Username 只在 Type=CredUser 时有意义，登录时要与它比对。
+	// 大小写不敏感（见 authgate 的说明）：访客按记忆敲 Admin / admin 都该能进。
+	Username string `gorm:"size:64" json:"username"`
+
+	// SecretHash 是访问码或密码的 bcrypt 哈希。永不出现在 API 响应里。
+	SecretHash string `gorm:"size:255;not null" json:"-"`
+
+	// 下面三项是这条凭据的适用范围，语义与全局配置当年的三项完全一致，
+	// 仍然是**并集**：命中任一即要求用这条凭据认证。
+	ProtectAll bool `gorm:"not null;default:false" json:"protect_all"`
+	// Ports 用 portrange.SetType 存（逗号分隔的文本）。不直接用 portrange.Set：
+	// 它是 Range 结构体的切片，database/sql 不认，写库会报
+	// "unsupported type portrange.Range"。类型别名 + 两个方法就能兼顾类型安全与落库。
+	Ports   portrange.SetType `gorm:"type:text" json:"ports"`
+	Proxies []string          `gorm:"type:text;serializer:json" json:"proxies"`
+
+	// DurationHours 是这条凭据认证通过后的有效期，0 表示永久。
+	// 放在凭据上而不是全局：给客户的临时码可以是 1 天，给运维的可以是 30 天。
+	DurationHours int `gorm:"not null;default:0" json:"duration_hours"`
+
+	// Enabled 停用后这条凭据立刻失效（已有会话也随之不再放行）。
+	//
+	// ⚠️ **不设 default**，与 ACLEntry 刻意不同。ACLEntry 加 default:true 是为了
+	// 让存量行在 SQLite 补列时默认启用；凭据表是全新的，没有存量行，不需要这层。
+	// 而 default 会带来一个这里不能接受的副作用：GORM 在 Create 时**跳过零值
+	// 字段**，于是 Enabled=false 会被数据库默认值改成 true —— "建成停用"这个
+	// 正常需求直接失效，而且界面上看不出是程序改的。
+	//
+	// 于是约定：**创建路径必须显式给 Enabled**（api 层新建时默认 true，
+	// 迁移导入时也是 true），不要再加 default。
+	Enabled bool `gorm:"not null" json:"enabled"`
+
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Covers 判断这条凭据的适用范围是否覆盖某条隧道。三个维度取并集。
+//
+// port <= 0 表示端口未知（随机端口 / 负载均衡组 / UDP），此时端口这一维不参与，
+// 但仍可靠代理名或 ProtectAll 命中 —— 与全局配置当年的判定完全一致。
+func (c *AccessCredential) Covers(port int, proxy string) bool {
+	if c.ProtectAll {
+		return true
+	}
+	if port > 0 && c.Ports.Set().Contains(port) {
+		return true
+	}
+	return MatchProxyName(c.Proxies, proxy)
+}
+
+// MatchProxyName 判断代理名是否在列表里。精确匹配、大小写敏感。
+//
+// 不做子串匹配：`web` 命中 `web-10` 会让"只保护 web"变成"顺带保护 web-10 到
+// web-99"，而那种错误在界面上完全看不出来。空串不参与匹配 —— 列表里若混进
+// 空串（历史数据、导入失误），那会变成"所有隧道都要认证"。
+func MatchProxyName(list []string, proxy string) bool {
+	if proxy == "" {
+		return false
+	}
+	for _, p := range list {
+		if p == proxy {
+			return true
+		}
+	}
+	return false
+}
+
+// AccessSession 是一次「访问认证」通过的记录。
+//
+// 认证状态只能按**来源 IP**记，不能按浏览器 cookie：frps 的 NewUserConn 回调
+// 只给 remote_addr，拿不到任何 HTTP 头。所以「这个 IP 认证过」是本程序能给
+// 插件层提供的全部信息 —— 浏览器 cookie 只是用来让认证页免去重复输入，
+// 真正决定放不放行的是**连接来源 IP**。
+//
+// 由此有一条必须讲清的边界：同一个出口 IP 后面的所有人共享一次认证（NAT、
+// 公司出口、运营商 CGNAT 都是这样）。这是 "按 IP 放行" 这个模型的固有代价，
+// 而不是实现缺陷 —— 想按人区分只能上真正的 TCP 代理层。
+type AccessSession struct {
+	ID uint `gorm:"primaryKey" json:"id"`
+	// IP 是来源地址（单个 IP，不含端口）。
+	//
+	// ⚠️ 唯一性在 "IP + CredID" 这个组合上，不是单独的 IP：同一个地址可以先后
+	// 通过多条凭据，每条各自授予自己那份范围（见 AccessCredential 的说明）。
+	// 所以这里不能写 uniqueIndex —— 那样第二次用另一条凭据认证会撞唯一约束，
+	// 表现成"换了个码反而进不去"。
+	IP string `gorm:"size:64;not null;index:idx_access_sess_ip_cred,unique" json:"ip"`
+
+	// CredID 是这次认证用的凭据。同一 IP 的不同凭据各留一行，范围互不影响。
+	// 旧数据（升级前只有一条全局凭据）这里会是 0，判定时按"无凭据"处理：
+	// 只有一条凭据时不区分是谁开的门，行为与升级前一致。
+	CredID uint `gorm:"not null;default:0;index:idx_access_sess_ip_cred,unique" json:"cred_id"`
+
+	// ExpiresAt 为 nil 表示永久有效（凭据的 DurationHours=0）。
+	ExpiresAt *time.Time `gorm:"index" json:"expires_at"`
+	// Method 记录这次是怎么通过的：code（访问码）| user（用户名 + 密码）。
+	// 审计用 —— "这条会话是谁放进来的"在共用访问码的场景下是唯一线索。
+	Method string `gorm:"size:8;not null" json:"method"`
+	// User 是账号模式下通过的用户名；访问码模式存凭据的备注名（若有），
+	// 否则留空。让已认证来源列表能看出"是哪个码放进来的"。
+	User string `gorm:"size:64" json:"user"`
+	// Country / Province 是认证时的属地快照，仅供界面展示。
+	Country   string    `gorm:"size:64" json:"country"`
+	Province  string    `gorm:"size:64" json:"province"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Permanent 表示永久有效。
+func (a *AccessSession) Permanent() bool { return a.ExpiresAt == nil }
+
+// Remaining 返回剩余有效期；永久返回 -1，已过期返回 0。与 BanRecord 同一套语义。
+func (a *AccessSession) Remaining(now time.Time) time.Duration {
+	if a.ExpiresAt == nil {
+		return -1
+	}
+	d := a.ExpiresAt.Sub(now)
+	if d < 0 {
+		return 0
+	}
+	return d
+}
+
+// Active 判断该会话在 now 时刻是否仍然有效。
+func (a *AccessSession) Active(now time.Time) bool {
+	return a.ExpiresAt == nil || a.ExpiresAt.After(now)
+}
+
+// CounterSample 一次采样里某条受管规则的丢包计数快照。//
 // 存它是为了两件事：画趋势图，以及算"最近一批新增多少"。计数本身来自内核、
 // 规则重建就归零，所以表里存的是**一个个读数**而不是累加出来的总量 ——
 // 总量由读的时候做差得出（差值为负说明这中间重建过规则，见 guard 的采样说明）。
@@ -442,4 +605,33 @@ func PackageCountries(codes []string) string {
 		out = append(out, c)
 	}
 	return strings.Join(out, ",")
+}
+
+// ProxyPortMapping 是从 NewProxy 回调学到的「代理名 → 实际监听端口」。
+//
+// 为什么要落库：这份映射原来只在内存里，防火墙一重启就清空，而清空之后
+// **只有等 frpc 重连、重新注册隧道才会补回来**。在那之前按端口配的
+// 访问认证凭据一条都匹配不上 —— 表现成"重启后认证直接失效、全部放行"。
+//
+// 这不是理论风险：重启后如果 frpc 的隧道已经连了很久、迟迟不重连，
+// 那段窗口里受保护的端口是完全敞开的，而界面上看不出来。
+//
+// 落库之后启动时直接加载，不必等任何一方重连。
+type ProxyPortMapping struct {
+	ID uint `gorm:"primaryKey" json:"id"`
+	// 三元组是 frps 回调里能拿到的定位信息。
+	// runID 每次客户端重连都会变，所以它不能当作"这个人"的身份，
+	// 只用来区分同一用户名下的多个并发会话。
+	User      string `gorm:"size:256;not null;index:idx_proxy_port,unique" json:"user"`
+	RunID     string `gorm:"size:256;not null;index:idx_proxy_port,unique" json:"run_id"`
+	ProxyName string `gorm:"size:256;not null;index:idx_proxy_port,unique" json:"proxy_name"`
+
+	ProxyType string `gorm:"size:16" json:"proxy_type"`
+	// Port 为 0 表示学不到（随机端口 / 负载均衡组 / 非 TCP）。
+	Port int `json:"port"`
+	// Problem 说明学不到的原因，界面上直接显示。
+	Problem string `gorm:"size:128" json:"problem"`
+	// Observed 表示这个端口已经真的服务过一次连接。
+	Observed  bool      `json:"observed"`
+	UpdatedAt time.Time `json:"updated_at"`
 }

@@ -31,8 +31,12 @@ const (
 	FileRegion  = "ip2region.xdb"
 )
 
-// staleAfter 超过这个时长未更新即视为过期。
-const staleAfter = 30 * 24 * time.Hour
+// refreshAfter 超过这个时长未更新就**建议**更新一次。
+//
+// 注意这与"过期"是两件事：MaxMind 每月初发新版，库文件在第 30 天时往往仍是最新
+// 一版；而 ip2region 的更新周期更不规律。所以这里只用来产生"建议更新"的提示，
+// 绝不能表述成数据已失效 —— 那会让管理员去追一个并不存在的问题。
+const refreshAfter = 30 * 24 * time.Hour
 
 // Info 是一次属地查询结果。
 type Info struct {
@@ -67,8 +71,10 @@ type Status struct {
 	RegionSize   int64     `json:"region_size"`
 	RegionIsV4   bool      `json:"region_is_v4"`
 
-	Stale  bool   `json:"stale"`
-	Reason string `json:"reason"`
+	// SuggestUpdate 表示"距上次更新已久，建议重新下载一次"。
+	// 它不代表数据损坏或不可用 —— 各级解析在它为 true 时照常工作。
+	SuggestUpdate bool   `json:"suggest_update"`
+	Reason        string `json:"reason"`
 }
 
 // Resolver 持有各数据库句柄。
@@ -169,15 +175,17 @@ func (r *Resolver) reloadLocked() error {
 		r.status.RegionLoaded = false
 	}
 
-	// ---- 过期判定 ----
-	r.status.Stale = false
-	if r.status.CountryLoaded && time.Since(r.status.CountryTime) > staleAfter {
-		r.status.Stale = true
-		reasons = append(reasons, "GeoLite2 数据库已超过 30 天未更新")
+	// ---- 更新建议 ----
+	// 只提示"建议更新"，不说"已过期"：这两者对这个功能不是一回事，
+	// 旧库照样能正常解析，写"过期"会让人以为属地判定已经不可信。
+	r.status.SuggestUpdate = false
+	if needRefresh(r.status.CountryLoaded, r.status.CountryTime, time.Now()) {
+		r.status.SuggestUpdate = true
+		reasons = append(reasons, "GeoLite2 数据库已 30 天未更新，建议重新下载")
 	}
-	if r.status.RegionLoaded && time.Since(r.status.RegionTime) > staleAfter {
-		r.status.Stale = true
-		reasons = append(reasons, "ip2region 数据库已超过 30 天未更新")
+	if needRefresh(r.status.RegionLoaded, r.status.RegionTime, time.Now()) {
+		r.status.SuggestUpdate = true
+		reasons = append(reasons, "ip2region 数据库已 30 天未更新，建议重新下载")
 	}
 	if !r.status.CountryLoaded && !r.status.RegionLoaded {
 		reasons = append(reasons, "未加载任何属地数据库，属地相关功能不可用")
@@ -185,6 +193,22 @@ func (r *Resolver) reloadLocked() error {
 	r.status.Reason = strings.Join(reasons, "；")
 
 	return nil
+}
+
+// needRefresh 判断某个库是否该给出"建议更新"的提示。
+//
+// 抽成纯函数是为了能脱离真实文件测试：这条判定的"边界感"很关键
+// （是建议、不是失效），但埋在 Load() 里就只能在有库文件时验证。
+// loaded 为 false 时不提示 —— 没加载的库该提示的是"去下载"，不是"该更新"。
+func needRefresh(loaded bool, updatedAt, now time.Time) bool {
+	if !loaded {
+		return false
+	}
+	// 时间戳为零值说明拿不到 mtime，不做判断（宁可漏提示，也不凭空报警）。
+	if updatedAt.IsZero() {
+		return false
+	}
+	return now.Sub(updatedAt) > refreshAfter
 }
 
 // openRegion 打开 xdb 文件。版本从文件头读取，避免用错 IP 版本。

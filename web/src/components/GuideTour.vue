@@ -237,7 +237,7 @@ onUnmounted(() => {
 
 .guide-seq {
   font-size: 12px;
-  color: #8a919f;
+  color: var(--text-tertiary);
 }
 
 .guide-title {

@@ -35,7 +35,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dreamstation625/FrpFireWall/internal/authgate"
 	"github.com/dreamstation625/FrpFireWall/internal/guard"
+	"github.com/dreamstation625/FrpFireWall/internal/model"
 )
 
 // verdictTimeout 是单次判定的硬上限。
@@ -63,6 +65,9 @@ type Server struct {
 
 	// failOpen 为 true 时，内部异常放行；为 false 时拒绝（fail-close）。
 	failOpen func() bool
+
+	// gate 是访问认证（为 nil 表示未启用这一层）。
+	gate *authgate.Gate
 }
 
 // New 创建插件服务。listen 必须是回环地址。
@@ -77,6 +82,15 @@ func New(listen, path string, mgr *guard.Manager, log *slog.Logger, failOpen fun
 		path = "/frps/handler"
 	}
 	return &Server{mgr: mgr, log: log, addr: listen, path: path, failOpen: failOpen}
+}
+
+// WithGate 挂上访问认证。返回自身便于链式调用。
+//
+// 用可选项而不是塞进 New 的参数表：New 已经有五个参数，再加一个会让所有
+// 测试调用点跟着改；而"没有认证层"本来就是合法状态（功能关掉时就是这样）。
+func (s *Server) WithGate(g *authgate.Gate) *Server {
+	s.gate = g
+	return s
 }
 
 // ---- 协议结构 ----
@@ -253,6 +267,24 @@ func (s *Server) dispatch(op string, req pluginRequest) pluginResponse {
 			return s.onInternalError("解析 NewUserConn 内容失败: " + err.Error())
 		}
 		port := s.mgr.ResolveProxyPort(c.User.User, c.User.RunID, c.ProxyName, c.ProxyType)
+		addr := parseAddr(c.RemoteAddr)
+
+		// 顺序在这里是有讲究的，三层都不能换位：
+		//
+		//  1. 先查封禁（只读，不计数）。已被封的地址要拿到"你被封了、还剩多久"，
+		//     而不是"去认证页" —— 后者会把人引到一个他永远过不去的流程上。
+		//  2. 再查访问认证，**排在频次统计之前**。这一步必须靠前：一个没登录的
+		//     访客正常打开一个页面就会发出几十条连接（每个资源一条），
+		//     按默认 60 秒 10 次的阈值，先计数的话会把正常访客按"暴力破解"封掉。
+		//     没被允许访问的连接不该占用任何频控配额。
+		//  3. 最后才是完整判定（黑名单 / 属地 / 频控），此时连接已被允许访问。
+		if detail, banned := s.mgr.BanDetail(addr); banned {
+			return pluginResponse{Reject: true, RejectReason: detail}
+		}
+		if v := s.checkAccess(addr, port, c.User.User, c.ProxyName); !v.Allow {
+			return toResponse(v)
+		}
+
 		v := s.mgr.JudgeUserConn(netip.Addr{}, c.RemoteAddr, c.User.User, c.ProxyName, port)
 		return toResponse(v)
 
@@ -284,6 +316,40 @@ func (s *Server) dispatch(op string, req pluginRequest) pluginResponse {
 		// 不认识的操作一律放行，保证兼容未来新增的 op。
 		return pluginResponse{Reject: false, Unchange: true}
 	}
+}
+
+// checkAccess 判定这次连接是否已通过访问认证。
+//
+// 代理名一定传下去：它是"端口列不出来"那类隧道唯一能命中的维度（随机端口、
+// 负载均衡组、UDP）。只按端口判会静默放过它们。
+//
+// 只在这条连接确实需要认证时才写事件：落在认证范围之外的是绝大多数，
+// 每条都记一条"无需认证"只会把事件日志刷满、把真正有用的记录淹掉。
+func (s *Server) checkAccess(addr netip.Addr, port int, user, proxy string) guard.Verdict {
+	if s.gate == nil {
+		return guard.Verdict{Allow: true, Reason: "no-access-gate"}
+	}
+	required, allow, reason := s.gate.Check(addr, port, proxy)
+	if !required {
+		return guard.Verdict{Allow: true, Reason: "access-not-required"}
+	}
+	if allow {
+		return guard.Verdict{Allow: true, Reason: "access-authenticated"}
+	}
+	// 拒绝原因要能直接告诉用户下一步怎么办。frpc 会把它打印到客户端，
+	// 但那多半是给管理员看的，所以文案里带上认证页地址。
+	detail := reason
+	if s.gate.HasPortal() {
+		detail += "；请用浏览器打开 " + s.gate.PortalHint() + " 完成认证"
+	}
+	s.mgr.PushEvent(&model.Event{
+		Category:  model.EvtAccess,
+		IP:        addr.String(),
+		User:      user,
+		ProxyName: proxy,
+		Detail:    "未通过访问认证，连接被拒绝",
+	})
+	return guard.Verdict{Allow: false, Reason: "access-unauthenticated", Detail: detail}
 }
 
 func (s *Server) failResponse(reason string) pluginResponse {

@@ -14,6 +14,92 @@ import (
 // Apply 触发一次异步重新对齐。改完名单或策略后调用。
 func (m *Manager) Apply() { m.scheduleApply() }
 
+// BanAccess 是访问认证失败触发的封禁，**绝不封全端口**。
+//
+// 与 BanManual 的两点差别都是有意的：
+//
+//  1. 范围只有两种，都不接受 all：
+//     - custom（调用方给出认证端口集合）：按端口配认证时的默认形态。
+//     - frp（仅 frp 端口，端口集合由全局受保护端口算出）：「全部隧道」模式用。
+//     那种模式下列不出具体端口（随机端口 / 负载均衡组），但封禁仍然只该
+//     落在 frps 这条链上，不能连带把 SSH 关掉。
+//     对方只证明了自己猜不出访问码，不该连带被封掉 SSH —— 一把全端口锁
+//     在共用出口 IP 后面可能是整间办公室。
+//  2. 不走阶梯（dur 由认证配置决定）。阶梯是给"同一个人屡次撞"设计的，
+//     而这里的时长用户已经单独配过，再叠一层阶梯只会让"配了 1 小时却封了 1 天"
+//     这种结果出现。
+//
+// 与其它封禁共用同一张表与同一套判定：内存里的 bans 是判定权威，
+// 所以认证失败封掉之后，同一个 IP 连 frp 登录都会被拒（应用层拿不到端口）。
+// 这是"封禁"这个概念的固有语义，见 model.ScopeCustom 的说明。
+func (m *Manager) BanAccess(addr netip.Addr, scope string, ports portrange.Set, reason string, dur time.Duration) error {
+	if scope != model.ScopeFrp {
+		scope = model.ScopeCustom
+	}
+	ports = ports.Normalize()
+	if scope == model.ScopeCustom && len(ports) == 0 {
+		// 没有端口就表达不出"只封这几个端口"。退化成全端口是**更严**的一侧，
+		// 但那与这个方法"绝不误伤其它服务"的承诺相反，所以宁可拒绝执行并报错 ——
+		// 调用方（authgate）会把它写进日志，而不是悄悄封掉整台机器。
+		return fmt.Errorf("访问认证封禁缺少端口集合，已跳过（不降级为全端口）")
+	}
+	target := addr.String()
+	if addr.Is4() && m.PolicyGranularityCIDR24() {
+		target = netip.PrefixFrom(addr, 24).Masked().String()
+	}
+	_, err := m.BanManual(target, reason, "system:access-auth", dur, scope, ports)
+	if err != nil {
+		// 已经在封禁中不算失败：重复触发只是同一条封禁。
+		if strings.Contains(err.Error(), "已在封禁中") {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// PolicyGranularityCIDR24 读当前策略是否要求按 /24 封禁。
+//
+// 单独抽一个方法而不是让调用方自己去读 policy：authgate 那边不需要知道
+// 策略长什么样，它只要求"封禁粒度与其它封禁保持一致"。
+func (m *Manager) PolicyGranularityCIDR24() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.policy != nil && m.policy.BanGranularity == "cidr24"
+}
+
+// BanDetail 只读地回答"这个地址现在是否处于封禁中"，并把带剩余时长的
+// 说明一起给出。**不计数、不写事件、不触发任何封禁**。
+//
+// 存在的理由：访问认证那一层要在频次统计**之前**先问一次这个，
+// 这样被封的地址拿到的是"你被封了、还剩多久"，而不是"去认证页"
+// （后者会把人引到一个他永远过不去的流程上）。用 judge 去问不行 ——
+// judge 会记一次命中，等于替被封的人把窗口刷满。
+func (m *Manager) BanDetail(addr netip.Addr) (string, bool) {
+	if !addr.IsValid() {
+		return "", false
+	}
+	addr = addr.Unmap()
+	now := time.Now()
+
+	m.mu.RLock()
+	policy := m.policy
+	ban, banned := m.findBanLocked(addr, policy, now)
+	observe := m.dryRun() || (policy != nil && policy.ObserveOnly)
+	m.mu.RUnlock()
+
+	if !banned || observe {
+		return "", false
+	}
+	return banDetail(ban, ban.Remaining(now)), true
+}
+
+// PushEvent 供外部模块（authgate）写事件日志。//
+// 走这个入口而不是让调用方自己拼 store.AddEvent：事件要经过 pushEvent
+// 那条通道（异步批写 + 与其它事件同序），绕过它会出现"事件顺序和实际发生
+// 顺序不一致"这种只能靠时间戳猜的情况。
+func (m *Manager) PushEvent(e *model.Event) { m.pushEvent(e) }
+
 // triggerBan 是引擎内部触发的封禁（频次超限 / GeoIP 命中 / 命中细分规则）。
 //
 // steps 是本次使用的阶梯封禁时长，由调用方给：细分规则自带自己的阶梯，
@@ -34,6 +120,38 @@ func (m *Manager) triggerBan(
 	m.mu.RLock()
 	policy := m.policy
 	m.mu.RUnlock()
+
+	// 频控豁免：持有有效访问认证授权的来源，不因**频控**被封。
+	//
+	// 只对 SourceAuto 生效，这是刻意的：
+	//   · SourceAuto  —— 频控超阈值，是"这个来源刷得太快"的启发式判断；
+	//   · SourceGeoIP —— 命中国家/地区名单，是管理员明确说了"不许来"；
+	//   · SourceRule  —— 细分规则的"命中即拦截"，同样是明确意图。
+	// 后两者若也豁免，等于"认证一次就能绕过所有地域封锁与拦截规则"，
+	// 那与白名单无异，而白名单该由人显式加。
+	//
+	// 放在 prefix 计算之前：豁免了就不该继续走下面的记录与下发。
+	if source == model.SourceAuto {
+		m.mu.RLock()
+		exempt := m.authExemptLocked(addr)
+		m.mu.RUnlock()
+		if exempt {
+			// 写一条事件：否则"这个人怎么一直没被封"在日志里查不到任何痕迹。
+			m.pushEvent(&model.Event{
+				Category:  model.EvtObserved,
+				IP:        addr.String(),
+				User:      user,
+				ProxyName: proxy,
+				Country:   countryOf(geo),
+				Province:  provinceOf(geo),
+				Detail:    "该来源持有有效访问认证授权，跳过频控封禁：" + reason,
+				Actor:     "system",
+			})
+			m.log.Info("频控封禁已豁免（来源持有访问认证授权）",
+				"ip", addr.String(), "reason", reason)
+			return
+		}
+	}
 
 	prefix := m.banPrefix(addr, policy)
 	target := prefix.String()
@@ -498,7 +616,24 @@ func sourceLabel(s string) string {
 		return "地域"
 	case model.SourceSystem:
 		return "系统"
+	case model.SourceAuth:
+		return "访问认证"
 	default:
 		return s
 	}
+}
+
+// countryOf / provinceOf 从可能为 nil 的属地信息里取值。
+func countryOf(geo *geoip.Info) string {
+	if geo == nil {
+		return ""
+	}
+	return geo.Country
+}
+
+func provinceOf(geo *geoip.Info) string {
+	if geo == nil {
+		return ""
+	}
+	return geo.Province
 }

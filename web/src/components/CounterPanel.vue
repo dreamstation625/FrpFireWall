@@ -147,13 +147,13 @@ function renderChart() {
       type: 'category',
       data: x,
       axisLine: { lineStyle: { color: '#e4e7ed' } },
-      axisLabel: { color: '#8a919f', fontSize: 11 },
+      axisLabel: { color: 'var(--text-tertiary)', fontSize: 11 },
     },
     yAxis: {
       type: 'value',
       minInterval: 1,
       splitLine: { lineStyle: { color: '#f0f2f5' } },
-      axisLabel: { color: '#8a919f', fontSize: 11 },
+      axisLabel: { color: 'var(--text-tertiary)', fontSize: 11 },
     },
     series: [
       {
@@ -212,7 +212,7 @@ onUnmounted(() => {
 
 .counter-total-label {
   font-size: 12px;
-  color: #8a919f;
+  color: var(--text-tertiary);
 }
 
 .counter-chart {

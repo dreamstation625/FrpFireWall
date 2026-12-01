@@ -411,12 +411,15 @@ function rulePayload(r: RateRule) {
 function addRule() {
   editingIndex.value = -1
   editingRule.value = null
+  // 每次打开都刷候选，理由同 Access.vue：页面加载后新建的隧道不在旧列表里。
+  void loadProxyNames()
   ruleDialogVisible.value = true
 }
 
 function editRule(i: number) {
   editingIndex.value = i
   editingRule.value = { ...rules.value[i] }
+  void loadProxyNames()
   ruleDialogVisible.value = true
 }
 
@@ -482,17 +485,27 @@ function markClean() {
 // 规则表 + 编译状态。保存之后要重新拉一次：服务端会规范化条件
 // （端口合并、省份收敛、裸 IP 补掩码），不重拉的话基线立刻对不上，
 // 刚点完保存就显示"有未保存的修改"。
+// 只刷代理名候选。打开规则对话框时单独调一次 —— 候选里"最近在动的隧道"
+// 会随时间变，页面加载时拉的那份过一阵就不准了，而配规则时正是要用它。
+async function loadProxyNames() {
+  try {
+    const pn: any = await api.proxyNames()
+    proxyNames.value = (pn?.items || []) as string[]
+  } catch {
+    /* 拿不到不影响编辑：那一栏可以手填，只是少了下拉可选 */
+  }
+}
+
 async function loadRuleMeta() {
-  const [r, info, pn]: any[] = await Promise.all([
+  const [r, info]: any[] = await Promise.all([
     api.listRateRules(),
     api.systemInfo(),
     // 候选拿不到不影响编辑：那一栏可以手填，只是少了下拉可选。
-    api.proxyNames().catch(() => null),
+    loadProxyNames(),
   ])
   rules.value = (r?.rules || []) as RateRule[]
   guardProblems.value = info?.guard?.rule_problems || []
   guardWarnings.value = info?.guard?.rule_warnings || []
-  proxyNames.value = (pn?.items || []) as string[]
 }
 
 async function load() {
@@ -616,18 +629,18 @@ onMounted(load)
 
 .unit {
   margin-left: 8px;
-  color: #8a919f;
+  color: var(--text-tertiary);
   font-size: 12.5px;
 }
 
 .rule-off {
-  color: #a8b0bd;
+  color: var(--text-tertiary);
   text-decoration: line-through;
 }
 
 .opt-code {
   float: right;
-  color: #8a919f;
+  color: var(--text-tertiary);
   font-size: 12px;
 }
 

@@ -733,7 +733,7 @@ onMounted(() => {
 
 .opt-code {
   float: right;
-  color: #8a919f;
+  color: var(--text-tertiary);
   font-size: 12px;
 }
 

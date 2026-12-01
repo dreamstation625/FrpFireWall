@@ -28,6 +28,7 @@ type Config struct {
 	Server ServerConfig `json:"server"`
 	Frps   FrpsConfig   `json:"frps"`
 	Guard  GuardConfig  `json:"guard"`
+	Access AccessConfig `json:"access"`
 	Log    LogConfig    `json:"log"`
 	Update UpdateConfig `json:"update"`
 	Event  EventConfig  `json:"event"`
@@ -94,6 +95,74 @@ type LogConfig struct {
 	File  string `json:"file"`
 }
 
+// AccessConfig 是「访问认证」的配置：访客要先打开认证页，通过之后才能访问
+// 受保护端口上的隧道。
+//
+// 与 Server.Auth（面板管理员登录）完全是两回事，别合并：那个决定"谁能管这台
+// 机器"，这个决定"谁能用这些隧道"。两者的有效期档位、封禁力度、误封代价都不同。
+type AccessConfig struct {
+	// Enabled 总开关。关掉时不产生任何认证页行为，插件层也不拒绝任何连接。
+	Enabled bool `json:"enabled"`
+
+	// PortalListen 是认证页的监听地址，独立于面板。
+	//
+	// 单独一个端口而不是挂在面板路径下，理由是这两个入口面向的人群和暴露面
+	// 完全不同：面板是管理员入口（有 JWT、有登录限速、可能只绑内网），
+	// 认证页要让**所有访客**打开（必然对公网）。混在同一个监听上，"给访客
+	// 开一个不需要登录的路径"这件事本身就是在削弱面板的边界。
+	//
+	// 默认 0.0.0.0:7931 —— 与面板的 7930 相邻，便于记忆；绑回环的话访客打不开，
+	// 这个功能就等于没开。
+	PortalListen string `json:"portal_listen"`
+
+	// 凭据、适用范围、有效期都不在这里：它们属于**单条凭据**（model.AccessCredential），
+	// 存在自己的表里，由面板的凭据接口维护。这一段只放"全站只有一份"的参数。
+	//
+	// 这样切开的理由：访问码与账号可以同时存在、各自带各自的适用范围
+	// （运维码只进 SSH、客户码只进业务隧道），一份全局配置表达不了这件事。
+
+	// FailWindowSeconds / FailThreshold：这么多秒内失败达到这么多次，
+	// 就把该来源 IP 封在受保护端口上。全站一份 —— 失败封禁是防爆破的，
+	// 不该按凭据分别设，否则最弱的那条凭据会把整站的门槛拉低。
+	FailWindowSeconds int `json:"fail_window_seconds"`
+	FailThreshold     int `json:"fail_threshold"`
+
+	// BanHours 是认证失败封禁的时长，单位小时。0 表示永久。
+	//
+	// 同样独立于 Policy 的阶梯封禁：这里的第一级就该比"重复登录"重一些
+	// （猜访问码是明确的攻击行为），但也不该默认永久 —— 共用出口 IP 后面
+	// 可能坐着整间办公室。
+	BanHours int `json:"ban_hours"`
+}
+
+// 认证方式取值。
+const (
+	AccessModeCode = "code"
+	AccessModeUser = "user"
+)
+
+// ValidAccessMode 判断认证方式取值是否合法。
+func ValidAccessMode(m string) bool { return m == AccessModeCode || m == AccessModeUser }
+
+// 访问认证的默认值。
+const (
+	// DefaultAccessDurationHours 是 7 天，与界面默认档位一致。
+	DefaultAccessDurationHours = 7 * 24
+	// DefaultAccessFailWindowSeconds 10 分钟内失败 10 次即封禁。
+	//
+	// 10 分钟 / 10 次：手滑输错两三次不会触发，而对着认证页暴力枚举访问码的，
+	// 10 次之内必然要换 IP。放宽到 10 次是因为有人用不同设备、或先打了错字
+	// 再试几次，5 次对正常人不算宽裕。
+	DefaultAccessFailWindowSeconds = 600
+	DefaultAccessFailThreshold     = 10
+	// DefaultAccessBanHours 默认封 1 小时。够让人放弃，又不至于把共用出口的
+	// 整间办公室关一整天。
+	DefaultAccessBanHours = 1
+	// DefaultAccessPortalListen 是认证页的默认监听地址。
+	// 与面板 7930 相邻，绑定所有网卡 —— 访客要能打开它。
+	DefaultAccessPortalListen = "0.0.0.0:7931"
+)
+
 // UpdateConfig 控制面板的版本更新检查。
 type UpdateConfig struct {
 	// Enabled 为 false 时完全不做在线检查。纯内网或不允许出网的服务器可关掉，
@@ -148,6 +217,13 @@ func Default() *Config {
 		Guard: GuardConfig{
 			Enabled: true,
 			DryRun:  false,
+		},
+		Access: AccessConfig{
+			Enabled:           false,
+			PortalListen:      DefaultAccessPortalListen,
+			FailWindowSeconds: DefaultAccessFailWindowSeconds,
+			FailThreshold:     DefaultAccessFailThreshold,
+			BanHours:          DefaultAccessBanHours,
 		},
 		Log: LogConfig{
 			Level: "info",
@@ -235,6 +311,38 @@ func (c *Config) normalize() error {
 	if err := validateRepoSlug(c.Update.Repo); err != nil {
 		return err
 	}
+	return c.normalizeAccess()
+}
+
+// normalizeAccess 校验并归一「访问认证」这一段。
+//
+// 单独一个函数而不是继续往 normalize 里堆：这一段有跨字段约束（方式决定
+// 该有哪份凭据、开关决定端口能不能空），堆在通用归一化里会和"缺了就补默认值"
+// 的语义混在一起 —— 那一段的规矩是"缺失就回落"，而这里有些组合必须报错。
+//
+// 报错而不是静默纠正的方向是一致的：**会让防护变松的那种组合一律报错**。
+// 比如"开了认证但没端口"如果静默放过，用户以为受了保护、实际一个端口都没管。
+func (c *Config) normalizeAccess() error {
+	a := &c.Access
+	if strings.TrimSpace(a.PortalListen) == "" {
+		a.PortalListen = DefaultAccessPortalListen
+	}
+	if a.FailWindowSeconds <= 0 {
+		a.FailWindowSeconds = DefaultAccessFailWindowSeconds
+	}
+	if a.FailThreshold <= 0 {
+		a.FailThreshold = DefaultAccessFailThreshold
+	}
+	if a.BanHours < 0 {
+		return fmt.Errorf("认证失败封禁时长不能为负数（当前 %d 小时）；填 0 表示永久", a.BanHours)
+	}
+	// 关着的时候不做额外校验：用户可能先把开关关掉、再去整理凭据。
+	// 这时报"没有可用凭据"只会挡住他关掉这个功能。
+	//
+	// 至于"开着却没有可用凭据"这种情况，这里也判不了：凭据在另一张表里，
+	// 配置对象看不到它们。那道校验由 authgate/potal 在渲染时给出提示
+	// （认证页会显示"管理员尚未配置可用的访问凭据"），比在保存配置时
+	// 误报要稳妥 —— 保存配置的动作不该因为凭据表的状态而失败。
 	return nil
 }
 
@@ -263,6 +371,54 @@ func validateRepoSlug(s string) error {
 		}
 	}
 	return nil
+}
+
+// Validate 单独校验这一段。供只持有 AccessConfig 的调用方（面板的访问认证
+// 接口、authgate 保存前的检查）使用 —— 那条路径上没有整个 Config。
+//
+// 实现是把这段塞进一份默认配置里再跑一遍通用归一化：规矩只能有一份，
+// 在这里重写一遍必然出现"整体保存能过、单独保存过不了"。
+func (a *AccessConfig) Validate() error {
+	c := Default()
+	c.Access = *a
+	if err := c.normalizeAccess(); err != nil {
+		return err
+	}
+	*a = c.Access
+	return nil
+}
+
+// ToSettings 把这一段摊平成键值对。凭据两项不在其中（见 KeyAccessCodeHash 的说明）。
+func (a *AccessConfig) ToSettings() map[string]string {
+	c := Default()
+	c.Access = *a
+	return c.ToSettings()
+}
+
+// normalizeProxyNames 去空、去重并保持输入顺序。代理名的大小写**不动**：
+// frp 的代理名是大小写敏感的标识符，归一化大小写会让"配了 Web"匹配不上 "web"，
+// 而那是一条永远不会命中的规则（界面上照样显示已配置）。
+func normalizeProxyNames(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // Validate 供配置写入前调用，保证入库的都是可用值。

@@ -259,7 +259,7 @@ npm run build -- --outDir ../tmp/webcheck --emptyOutDir
 
 ```text
 FrpFireWall/
-├── VERSION                 版本号来源（目标正式号段，dev 期间可带 -pre）
+├── VERSION                 目标号段（纯 x.y.z；预发布序号由 tag 决定）
 ├── cmd/frpfirewall/         程序入口、命令行参数与服务装配
 ├── internal/
 │   ├── api/                REST API 与 JWT 鉴权
@@ -268,6 +268,8 @@ FrpFireWall/
 │   ├── store/              GORM + 纯 Go SQLite 数据层
 │   ├── firewall/           iptables / nftables 驱动、探测与计数解析
 │   ├── guard/              判定引擎、滑窗、细分规则、封禁与同步
+│   ├── authgate/           访问认证：会话（按 IP）、凭据校验、失败封禁
+│   ├── portal/             访客认证页（独立监听，内嵌单文件 HTML）
 │   ├── geoip/              MaxMind Country / City + ip2region 属地解析
 │   ├── frpsplugin/         frps httpPlugins 协议实现
 │   ├── portrange/          端口区间解析与后端渲染
@@ -277,7 +279,9 @@ FrpFireWall/
 │   └── web/                go:embed 前端产物
 ├── web/                    Vue 3 + Vite 前端源码
 ├── tools/versioncmp/       发布闸门程序
-├── scripts/                安装、救援、版本同步脚本
+├── scripts/                安装、救援、发布判定与版本同步脚本
+│                            （release-detect-version.sh 算版本号，
+│                              release-check-tag.sh 判 tag 冲突）
 ├── deploy/                 systemd 单元
 ├── testdata/               冒烟、脚本回归与辅助工具
 ├── .github/workflows/      CI 与发布流程（dev 打 pre tag / main 合并发正式版）

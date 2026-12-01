@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>访问认证</title>
+<style>
+  :root {
+    --bg: #f4f6fb;
+    --card: #ffffff;
+    --ink: #16181d;
+    --ink-2: #5a6474;
+    --ink-3: #8d97a7;
+    --line: #e6eaf2;
+    --brand: #2f6bff;
+    --brand-ink: #ffffff;
+    --ok: #0f9d58;
+    --warn: #c2410c;
+    --shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 12px 32px -8px rgba(16, 24, 40, .12);
+    --radius: 16px;
+    /* 下面这几组是原 color-mix() 的等价静态值。
+       为什么要替掉：color-mix 在部分内嵌 WebView / 旧内核里会让**整条声明块**
+       被丢弃，症状是"某个元素突然没有背景色"，很难联想到这里。
+       认证页要嵌进二进制、面对未知的访客浏览器，不能赌这个能力。 */
+    --brand-12: #e9efff;   /* brand 12% 混白 */
+    --brand-7: #f2f5ff;    /* brand 7% 混白 */
+    --brand-16: #dde7ff;   /* brand 16% 混白 */
+    --brand-30: #c7d7ff;   /* brand 30% 混白 */
+    --brand-45: #7b3bff;   /* brand 45% 混品牌紫（渐变的第二段） */
+    --brand-70: #1d4fd8;   /* brand 70% 混深（logo 阴影） */
+    --field-bg: #fafbfe;   /* bg 55% + card */
+    --warn-bg: #fdf3ef;
+    --warn-line: #f2cdbd;
+    --ok-bg: #eef8f2;
+    --ok-line: #c6e8d5;
+    --ok-12: #e6f5ec;
+    --tab-on-line: #c7d7ff;
+  }
+  @media (prefers-color-scheme: dark) {
+    /* 访客的浏览器可能在深色模式。这里给一套等价的深色值，
+       而不是靠滤镜反色 —— 反色会让品牌色变脏。 */
+    :root {
+      --bg: #0e1116;
+      --card: #171b22;
+      --ink: #eef1f6;
+      --ink-2: #a3adbd;
+      --ink-3: #737e8f;
+      --line: #262c36;
+      --brand: #5c8bff;
+      --brand-12: #1b2740;
+      --brand-7: #171f31;
+      --brand-16: #223355;
+      --brand-30: #2c4374;
+      --brand-45: #7b3bff;
+      --brand-70: #16347f;
+      --field-bg: #1b2029;
+      --warn-bg: #2a1a14;
+      --warn-line: #5c3222;
+      --ok-bg: #12251a;
+      --ok-line: #23503a;
+      --ok-12: #152a1e;
+      /* 深色下描边要更亮一点才看得见 */
+      --tab-on-line: #2f4a86;
+      --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 16px 40px -12px rgba(0, 0, 0, .7);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+                 "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    background:
+      radial-gradient(1100px 600px at 12% -8%, var(--brand-12), transparent 62%),
+      radial-gradient(900px 500px at 100% 0%, var(--brand-7), transparent 55%),
+      var(--bg);
+    color: var(--ink);
+    display: grid;
+    place-items: center;
+    padding: 28px 18px calc(28px + env(safe-area-inset-bottom));
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { width: 100%; max-width: 404px; }
+  .brand {
+    display: flex; align-items: center; gap: 10px;
+    margin: 0 0 18px 4px; color: var(--ink-2); font-size: 13px;
+  }
+  .brand .dot {
+    width: 26px; height: 26px; border-radius: 9px;
+    background: linear-gradient(155deg, var(--brand), var(--brand-45));
+    display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 13px;
+    box-shadow: 0 4px 12px -4px rgba(47, 107, 255, .45);
+  }
+  .brand b { color: var(--ink); font-weight: 600; letter-spacing: .2px; }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 26px 24px 22px;
+  }
+  h1 { margin: 0 0 6px; font-size: 20px; letter-spacing: .2px; }
+  /* 22px 太大：它和标题下的 6px 形成 1:3.7 的反差，视线到这里会"断一下"。
+     18px 既把说明与后续控件分开，又不至于像换了一屏。 */
+  .sub { margin: 0 0 18px; color: var(--ink-2); font-size: 13px; line-height: 1.65; }
+
+  .field { margin-bottom: 14px; }
+  label {
+    display: block; margin: 0 0 7px 2px;
+    font-size: 12.5px; color: var(--ink-2); font-weight: 500;
+  }
+  .input {
+    width: 100%; height: 44px; padding: 0 13px;
+    border: 1px solid var(--line); border-radius: 10px;
+    background: var(--field-bg);
+    color: var(--ink); font-size: 14.5px; font-family: inherit;
+    outline: none; transition: border-color .15s, box-shadow .15s, background .15s;
+  }
+  .input::placeholder { color: var(--ink-3); }
+  .input:focus {
+    border-color: var(--brand); background: var(--card);
+    box-shadow: 0 0 0 3.5px var(--brand-16);
+  }
+  /* Tab：只在两种凭据都存在时出现，所以平时是 hidden 的。
+     样式刻意做得比输入框弱 —— 它是"选入口"，不是页面主体。 */
+  /* 分段控件。
+     原来靠"选中项变白 + 一点阴影"来表示，问题是白色和卡片底色太接近，
+     两个 Tab 看上去都没有被选中 —— 访客要先猜哪个是当前入口。
+     现在改成选中项用品牌色的浅底 + 品牌色文字 + 细描边，
+     对比明确但比实心按钮轻，不会和下面的主按钮抢注意力。 */
+  .tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    margin: 0 0 16px;
+    padding: 4px;
+    background: var(--bg-2, #f2f4f7);
+    /* 与输入框/按钮同为 10px：这个页面上所有"块"的圆角只有两档
+       （10px 控件、16px 卡片），多出个 12px 会显得没主张。 */
+    border-radius: 10px;
+  }
+  .tab {
+    appearance: none;
+    border: 1px solid transparent;
+    background: transparent;
+    /* 用 ink-2 而不是 ink-3：ink-3 在 --bg-2 上对比度只有 2.68，
+       访客要先看清"哪个没选中"，那个字必须读得清楚。 */
+    color: var(--ink-2, #5a6474);
+    font-size: 13.5px;
+    font-weight: 500;
+    letter-spacing: .01em;
+    padding: 0;
+    border-radius: 8px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background .16s ease, color .16s ease, border-color .16s ease,
+                box-shadow .16s ease;
+
+  }
+
+  /* 用 .tabs .tab（两个类）压过后面那条 `button { width:100%; height:45px;
+     margin-top:8px }` —— 三个都是它给的麻烦：
+       · height:45px 让 Tab 比输入框高、比预期高 5px
+       · margin-top:8px 让容器凭空多出 8px，就是"上面空了一大块"的来源
+       · width:100% 在 grid 里无影响，但显式改掉更清楚
+     单靠 .tab 不够：两者 specificity 相同，而 button{} 在文件更后面。
+     只改 .tab 而没注意顺序，会得到"规则写了但不生效"的假象。 */
+  .tabs .tab {
+    width: auto;
+    height: 40px;
+    margin: 0;
+  }
+  .tab:hover:not(.on) {
+    color: var(--ink);
+    background: rgba(255, 255, 255, .6);
+  }
+  .tab:focus-visible {
+    outline: 2px solid var(--brand);
+    outline-offset: 2px;
+  }
+  .tab.on {
+    /* 不用 color-mix()：它在部分内嵌 WebView 里会让整条声明失效，
+       表现为"选中了但看不见"。这里全部用确定的色值。 */
+    background: var(--card, #ffffff);
+    color: var(--brand);
+    border-color: var(--tab-on-line, #c7d7ff);
+    box-shadow: 0 1px 2px rgba(16, 24, 40, .06);
+  }
+
+  .code-input {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    letter-spacing: .12em; font-size: 16px; text-align: center;
+  }
+  button {
+    width: 100%; height: 45px; margin-top: 8px;
+    border: 0; border-radius: 10px; cursor: pointer;
+    background: var(--brand); color: var(--brand-ink);
+    font-size: 14.5px; font-weight: 600; font-family: inherit; letter-spacing: .3px;
+    transition: transform .08s, filter .15s, opacity .15s;
+  }
+  button:hover:not(:disabled) { filter: brightness(1.06); }
+  button:active:not(:disabled) { transform: translateY(1px); }
+  button:disabled { opacity: .55; cursor: default; }
+
+  .msg {
+    display: none; margin: 0 0 16px; padding: 10px 12px;
+    border-radius: 10px; font-size: 13px; line-height: 1.6;
+    border: 1px solid transparent; word-break: break-word;
+  }
+  .msg.show { display: block; }
+  .msg.err {
+    color: var(--warn);
+    background: var(--warn-bg);
+    border-color: var(--warn-line);
+  }
+  .msg.ok {
+    color: var(--ok);
+    background: var(--ok-bg);
+    border-color: var(--ok-line);
+  }
+
+  /* 已认证状态 */
+  .done { display: none; text-align: center; padding: 6px 0 2px; }
+  .done.show { display: block; }
+  .tick {
+    width: 56px; height: 56px; margin: 4px auto 16px; border-radius: 50%;
+    display: grid; place-items: center;
+    background: var(--ok-12);
+    color: var(--ok);
+  }
+  .done h2 { margin: 0 0 8px; font-size: 17px; }
+  .done p { margin: 0; color: var(--ink-2); font-size: 13px; line-height: 1.7; }
+
+  .foot {
+    margin: 16px 4px 0; text-align: center;
+    font-size: 12px; color: var(--ink-3); line-height: 1.7;
+  }
+  .spin {
+    display: inline-block; width: 14px; height: 14px; vertical-align: -2px;
+    border: 2px solid var(--brand-30);
+    border-top-color: var(--brand); border-radius: 50%;
+    animation: sp .7s linear infinite; margin-right: 7px;
+  }
+  @keyframes sp { to { transform: rotate(360deg); } }
+  @media (max-width: 420px) {
+    .card { padding: 22px 18px 18px; border-radius: 14px; }
+    h1 { font-size: 19px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand">
+    <div class="dot">FF</div>
+    <div><b>FrpFireWall</b> · 访问认证</div>
+  </div>
+
+  <div class="card">
+    <div id="view-form">
+      <h1 id="title">需要认证</h1>
+      <p class="sub" id="sub">此服务仅对已认证的访客开放。通过验证后即可访问。</p>
+
+      <div class="msg" id="msg"></div>
+
+      <!-- 同时存在访问码与账号时，用 Tab 让访客自己选入口。
+           不做"单框自动识别"：两种凭据的输入形态不同（一栏 vs 两栏），
+           自动猜意味着访客填了用户名却忘密码时，程序会拿用户名去当访问码比一遍，
+           失败原因就变得没法解释。 -->
+      <div class="tabs" id="tabs" hidden>
+        <button type="button" class="tab" id="tab-code" data-method="code">访问码</button>
+        <button type="button" class="tab" id="tab-user" data-method="user">账号</button>
+      </div>
+
+      <form id="f" autocomplete="off">
+        <div id="pane-code">
+          <div class="field" id="f-code">
+            <label for="code">访问码</label>
+            <input id="code" class="input code-input" type="password" inputmode="text"
+                   autocomplete="off" placeholder="请输入访问码" spellcheck="false">
+          </div>
+        </div>
+
+        <div id="pane-user" hidden>
+          <div class="field">
+            <label for="user">用户名</label>
+            <input id="user" class="input" type="text" autocomplete="username"
+                   placeholder="用户名" spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="pass">密码</label>
+            <input id="pass" class="input" type="password" autocomplete="current-password"
+                   placeholder="密码">
+          </div>
+        </div>
+
+        <button type="submit" id="btn">验证并进入</button>
+      </form>
+
+    </div>
+
+    <div class="done" id="view-done">
+      <div class="tick">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20 6L9 17l-5-5"/>
+        </svg>
+      </div>
+      <h2>已通过认证</h2>
+      <p id="done-text">现在可以访问受保护的服务了。</p>
+    </div>
+  </div>
+
+  <!-- 默认留空：认证通过后由脚本填入「已认证来源：<IP>」。
+       不写固定说明文字，页面只保留任务必需的信息。 -->
+  <p class="foot" id="foot"></p>
+</div>
+
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var msg = $('msg'), btn = $('btn'), form = $('f');
+  var info = null;
+
+  function show(text, kind) {
+    msg.textContent = text;
+    msg.className = 'msg show ' + (kind || 'err');
+  }
+  function hideMsg() { msg.className = 'msg'; }
+
+  function setBusy(busy, label) {
+    btn.disabled = busy;
+    btn.innerHTML = busy ? '<span class="spin"></span>' + (label || '验证中…') : '验证并进入';
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  // method 是当前选中的认证方式。同时有两种凭据时由 Tab 决定，
+  // 只有一种时直接锁定 —— 只配了访问码却显示"账号"Tab，点进去必然失败，
+  // 那种 Tab 不该出现。
+  var method = 'code';
+
+  function setMethod(m) {
+    method = m === 'user' ? 'user' : 'code';
+    var isUser = method === 'user';
+    $('pane-code').hidden = isUser;
+    $('pane-user').hidden = !isUser;
+    $('tab-code').classList.toggle('on', !isUser);
+    $('tab-user').classList.toggle('on', isUser);
+    $('title').textContent = isUser ? '需要登录' : '需要认证';
+    $('sub').textContent = isUser
+      ? '此服务仅对已认证的访客开放。请输入用户名与密码。'
+      : '此服务仅对已认证的访客开放。请输入访问码。';
+    // 切换 Tab 时清掉提示：上一条错误说的是另一种方式，留着会误导。
+    if (typeof hideMsg === 'function') hideMsg();
+    else $('msg').className = 'msg';
+    setTimeout(function () { (isUser ? $('user') : $('code')).focus(); }, 60);
+  }
+
+  function renderForm() {
+    var hasCode = !!info.has_code, hasUser = !!info.has_user;
+    if (!hasCode && !hasUser) {
+      // 开着闸门却没有可用凭据：这不是访客的错，别让他对着输入框猜。
+      $('f').hidden = true;
+      $('title').textContent = '暂不可用';
+      $('sub').textContent = '管理员尚未配置可用的访问凭据，请联系管理员。';
+      return;
+    }
+    // 只有一种凭据时不显示 Tab：那个 Tab 点了也是错。
+    $('tabs').hidden = !(hasCode && hasUser);
+    setMethod(hasCode ? 'code' : 'user');
+  }
+
+  function renderDone(d) {
+    $('view-form').style.display = 'none';
+    $('view-done').classList.add('show');
+    var text = '现在可以访问受保护的服务了。';
+    if (d && d.permanent) {
+      text = '本次认证永久有效，现在可以访问受保护的服务了。';
+    } else if (d && d.remaining) {
+      text = '本次认证有效期 ' + d.remaining + '，现在可以访问受保护的服务了。';
+    }
+    $('done-text').textContent = text;
+    $('foot').textContent = d && d.ip ? '已认证来源：' + d.ip : '';
+  }
+
+  function post(url, body) {
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+      credentials: 'same-origin'
+    }).then(function (r) {
+      return r.json().catch(function () { return { ok: false, error: '服务返回了无法解析的响应' }; })
+        .then(function (j) { return { status: r.status, body: j }; });
+    });
+  }
+
+  function loadInfo() {
+    return fetch('/api/access/info', { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j || !j.ok) throw new Error((j && j.error) || '无法读取认证配置');
+        info = j.data;
+        if (!info.enabled) {
+          show('管理员尚未开启访问认证，请联系管理员。');
+          btn.disabled = true;
+          return;
+        }
+        renderForm();
+      });
+  }
+
+  function loadStatus() {
+    return fetch('/api/access/status', { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j && j.ok && j.data && j.data.authenticated) renderDone(j.data);
+      });
+  }
+
+  $('tab-code').addEventListener('click', function () { setMethod('code'); });
+  $('tab-user').addEventListener('click', function () { setMethod('user'); });
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    hideMsg();
+    var body;
+    if (method === 'user') {
+      body = { method: 'user', user: $('user').value.trim(), pass: $('pass').value };
+      if (!body.user || !body.pass) { show('请填写用户名与密码'); return; }
+    } else {
+      body = { method: 'code', code: $('code').value.trim() };
+      if (!body.code) { show('请输入访问码'); return; }
+    }
+    setBusy(true);
+    post('/api/access/login', body).then(function (r) {
+      setBusy(false);
+      if (r.body && r.body.ok) {
+        renderDone(r.body.data);
+        return;
+      }
+      var text = (r.body && r.body.error) || '认证失败，请重试';
+      if (r.status === 429) text = text + '（这个页面也有人在使用）';
+      show(text);
+      var input = method === 'user' ? $('pass') : $('code');
+      input.value = '';
+      input.focus();
+    }).catch(function () {
+      setBusy(false);
+      show('网络异常，无法提交认证，请稍后重试');
+    });
+  });
+
+  loadInfo().then(loadStatus).catch(function (err) {
+    show(err && err.message ? err.message : '无法加载认证页');
+    btn.disabled = true;
+  });
+})();
+</script>
+</body>
+</html>

@@ -374,7 +374,7 @@ onMounted(load)
 }
 
 .flow-arrow {
-  color: #a8b0bd;
+  color: var(--text-tertiary);
 }
 
 /* 受保护端口的编辑行：bindPort 只读、代理端口可改，两者并排摆着才看得出
