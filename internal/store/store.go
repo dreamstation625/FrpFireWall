@@ -82,6 +82,7 @@ func (s *Store) migrate() error {
 		&model.Setting{},
 		&model.AccessCredential{},
 		&model.AccessSession{},
+		&model.ProxyPortMapping{},
 	)
 }
 
@@ -892,4 +893,66 @@ func (s *Store) DeleteAccessCredential(id uint) (int64, error) {
 func (s *Store) PurgeExpiredAccessSessions(now time.Time) (int64, error) {
 	tx := s.db.Where("expires_at IS NOT NULL AND expires_at <= ?", now).Delete(&model.AccessSession{})
 	return tx.RowsAffected, tx.Error
+}
+
+// ---------- 代理端口映射 ----------
+//
+// 这份映射决定"按端口配的访问认证凭据能不能命中"。它原来只在内存里，
+// 防火墙重启即清空，之后要等 frpc 重连才补回来 —— 那段窗口里受保护的
+// 端口是全开的。落库是为了让重启后立刻可用。
+
+// LoadProxyPorts 读出全部映射，启动时调用。
+func (s *Store) LoadProxyPorts() ([]model.ProxyPortMapping, error) {
+	var out []model.ProxyPortMapping
+	err := s.db.Find(&out).Error
+	return out, err
+}
+
+// SaveProxyPort 写入或更新一条映射（按 user+run_id+proxy_name 去重）。
+func (s *Store) SaveProxyPort(m *model.ProxyPortMapping) error {
+	if m == nil {
+		return nil
+	}
+	m.UpdatedAt = time.Now()
+	return s.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{
+			{Name: "user"}, {Name: "run_id"}, {Name: "proxy_name"},
+		},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"proxy_type", "port", "problem", "observed", "updated_at",
+		}),
+	}).Create(m).Error
+}
+
+// DeleteProxyPort 删掉一条映射（隧道关闭时）。
+func (s *Store) DeleteProxyPort(user, runID, name string) error {
+	return s.db.Where("user = ? AND run_id = ? AND proxy_name = ?", user, runID, name).
+		Delete(&model.ProxyPortMapping{}).Error
+}
+
+// ReplaceProxyPorts 用给定集合整体替换表内容（清理重复行用）。
+func (s *Store) ReplaceProxyPorts(rows []model.ProxyPortMapping) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Session(&gorm.Session{AllowGlobalUpdate: true}).
+			Delete(&model.ProxyPortMapping{}).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		return tx.Create(&rows).Error
+	})
+}
+
+// PruneProxyPorts 删掉 run_id 不在给定集合里的行。
+//
+// 客户端重连会换 run_id，旧行留着只会越积越多、而且永远匹配不上。
+// 启动时用它清一次，避免库里塞满陈年记录。
+func (s *Store) PruneProxyPorts(keepRunIDs []string) (int64, error) {
+	q := s.db
+	if len(keepRunIDs) > 0 {
+		q = q.Where("run_id NOT IN ?", keepRunIDs)
+	}
+	res := q.Delete(&model.ProxyPortMapping{})
+	return res.RowsAffected, res.Error
 }

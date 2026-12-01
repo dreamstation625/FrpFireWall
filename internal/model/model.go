@@ -606,3 +606,32 @@ func PackageCountries(codes []string) string {
 	}
 	return strings.Join(out, ",")
 }
+
+// ProxyPortMapping 是从 NewProxy 回调学到的「代理名 → 实际监听端口」。
+//
+// 为什么要落库：这份映射原来只在内存里，防火墙一重启就清空，而清空之后
+// **只有等 frpc 重连、重新注册隧道才会补回来**。在那之前按端口配的
+// 访问认证凭据一条都匹配不上 —— 表现成"重启后认证直接失效、全部放行"。
+//
+// 这不是理论风险：重启后如果 frpc 的隧道已经连了很久、迟迟不重连，
+// 那段窗口里受保护的端口是完全敞开的，而界面上看不出来。
+//
+// 落库之后启动时直接加载，不必等任何一方重连。
+type ProxyPortMapping struct {
+	ID uint `gorm:"primaryKey" json:"id"`
+	// 三元组是 frps 回调里能拿到的定位信息。
+	// runID 每次客户端重连都会变，所以它不能当作"这个人"的身份，
+	// 只用来区分同一用户名下的多个并发会话。
+	User      string `gorm:"size:256;not null;index:idx_proxy_port,unique" json:"user"`
+	RunID     string `gorm:"size:256;not null;index:idx_proxy_port,unique" json:"run_id"`
+	ProxyName string `gorm:"size:256;not null;index:idx_proxy_port,unique" json:"proxy_name"`
+
+	ProxyType string `gorm:"size:16" json:"proxy_type"`
+	// Port 为 0 表示学不到（随机端口 / 负载均衡组 / 非 TCP）。
+	Port int `json:"port"`
+	// Problem 说明学不到的原因，界面上直接显示。
+	Problem string `gorm:"size:128" json:"problem"`
+	// Observed 表示这个端口已经真的服务过一次连接。
+	Observed  bool      `json:"observed"`
+	UpdatedAt time.Time `json:"updated_at"`
+}

@@ -212,6 +212,18 @@ func run(dataDir, listenOverride string) error {
 		return fmt.Errorf("启动封禁引擎失败: %w", err)
 	}
 
+	// 恢复上次学到的代理端口。
+	//
+	// 不加载的后果很具体：映射只在内存里，重启即清空，而按端口配的访问认证
+	// 凭据在端口未知时**一条都匹配不上** —— 受保护的端口会直接敞开放行，
+	// 直到 frpc 重连、重新注册隧道才恢复。frpc 可能几天不重连。
+	n, err := mgr.LoadProxyPorts()
+	if err != nil {
+		logger.Warn("恢复代理端口映射失败，按端口配置的规则要等 frpc 重连后才生效", "err", err)
+	} else if n > 0 {
+		logger.Info("已恢复代理端口映射", "count", n)
+	}
+
 	// ---- 访问认证 ----
 	// 先把旧版「单份访问码 + 一套全局范围」搬进凭据表，再构造 Gate。
 	// 顺序不能反：Gate.Load 读的是凭据表，迁移放在它后面会让首次启动

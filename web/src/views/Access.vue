@@ -289,10 +289,6 @@
 
       <div v-if="!sessions.length" class="empty-state compact">
         <div class="empty-title">还没有已授权的来源</div>
-        <div class="empty-sub">
-          访客在认证页通过验证后会出现在这里。授权在有效期内一直有效，
-          不需要访客保持"在线"。
-        </div>
       </div>
 
       <div v-else class="table-scroll">
